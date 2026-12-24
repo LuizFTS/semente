@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from semente.render.captions import Caption
-from semente.core.config import SubtitleStyle
-from semente.render.subtitles import BUNDLED_FONT
+from engine.render.captions import Caption
+from engine.core.config import SubtitleStyle
+from engine.render.subtitles import BUNDLED_FONT
 
 BUNDLED_FONTS_DIR = BUNDLED_FONT.parent
 
@@ -76,6 +76,89 @@ def resolve_font_info(font_setting: str | None) -> tuple[str, list[Path]]:
     return font_setting.strip(), dirs
 
 
+def _measure_font(font_setting: str | None, font_size: int):
+    """Load a Pillow font approximating libass metrics for width measurement."""
+    from PIL import ImageFont
+
+    if font_setting:
+        candidate = Path(font_setting).expanduser()
+        if candidate.is_file():
+            try:
+                return ImageFont.truetype(str(candidate), font_size)
+            except Exception:
+                pass
+    try:
+        return ImageFont.truetype(str(BUNDLED_FONT), font_size)
+    except Exception:
+        return None
+
+
+def _text_width(font, text: str, outline: int) -> float:
+    if not text:
+        return 0.0
+    if font is None:
+        return len(text) * 28.0 + outline * 2
+    bbox = font.getbbox(text)
+    return float(bbox[2] - bbox[0]) + outline * 2
+
+
+def _layout_caption(
+    words: list[str],
+    style: SubtitleStyle,
+    font_size: int,
+    outline: int,
+    max_width: float,
+    pop_scale: float = 1.12,
+) -> tuple[int, int | None]:
+    """Compute a single stable ``(effective_font_size, break_after_index)`` for a caption.
+
+    Prevents libass from re-wrapping mid-animation when the active word pops larger.
+    """
+    if not words:
+        return font_size, None
+
+    display = [w.upper() if style.uppercase else w for w in words]
+    full_text = " ".join(display)
+    font = _measure_font(style.font, font_size)
+    # Reserve horizontal room for the active word's peak pop scale so width never jumps lines.
+    max_word_extra = max((_text_width(font, w, 0) for w in display), default=0.0) * (pop_scale - 1.0)
+    needed_1line = _text_width(font, full_text, outline) + max_word_extra
+
+    if needed_1line <= max_width:
+        return font_size, None
+
+    # First try slightly shrinking font size (down to 82%) to keep a clean single line.
+    fit_ratio = max_width / max(1.0, needed_1line)
+    if fit_ratio >= 0.82:
+        return max(16, int(font_size * fit_ratio)), None
+
+    # Too wide even at 82%: pick the most balanced explicit 2-line split (`\N`) once for the whole caption.
+    if len(display) >= 2:
+        best_idx = 0
+        best_max = float("inf")
+        for split_idx in range(len(display) - 1):
+            l1 = " ".join(display[: split_idx + 1])
+            l2 = " ".join(display[split_idx + 1 :])
+            w1 = _text_width(font, l1, outline) + (
+                max((_text_width(font, w, 0) for w in display[: split_idx + 1]), default=0.0) * (pop_scale - 1.0)
+            )
+            w2 = _text_width(font, l2, outline) + (
+                max((_text_width(font, w, 0) for w in display[split_idx + 1 :]), default=0.0) * (pop_scale - 1.0)
+            )
+            worst = max(w1, w2)
+            if worst < best_max:
+                best_max = worst
+                best_idx = split_idx
+        if best_max <= max_width:
+            return font_size, best_idx
+        shrink = max(0.65, max_width / max(1.0, best_max))
+        return max(16, int(font_size * shrink)), best_idx
+
+    # Single very long word: shrink to fit safely inside the margins.
+    shrink = max(0.60, fit_ratio)
+    return max(16, int(font_size * shrink)), None
+
+
 def _format_dialogue_words(
     words: list[str],
     active_idx: int,
@@ -87,6 +170,7 @@ def _format_dialogue_words(
     base_shadow: int,
     pill_text_color: str,
     word_dur_ms: int,
+    break_after_idx: int | None = None,
 ) -> str:
     parts: list[str] = []
     for i, raw in enumerate(words):
@@ -97,7 +181,7 @@ def _format_dialogue_words(
                 t1 = min(60, max(25, int(word_dur_ms * 0.35)))
                 t2 = min(130, max(t1 + 20, int(word_dur_ms * 0.65)))
                 tags.append(
-                    f"\\fscx118\\fscy118\\t(0,{t1},\\fscx108\\fscy108)\\t({t1},{t2},\\fscx103\\fscy103)"
+                    f"\\fscx112\\fscy112\\t(0,{t1},\\fscx106\\fscy106)\\t({t1},{t2},\\fscx100\\fscy100)"
                 )
             if style.pill:
                 # Strong highlight border creates a solid badge behind the active word.
@@ -114,6 +198,11 @@ def _format_dialogue_words(
             parts.append(f"{{{''.join(tags)}}}{w}{reset}")
         else:
             parts.append(w)
+
+    if break_after_idx is not None and 0 <= break_after_idx < len(parts) - 1:
+        line1 = " ".join(parts[: break_after_idx + 1])
+        line2 = " ".join(parts[break_after_idx + 1 :])
+        return f"{line1}\\N{line2}"
     return " ".join(parts)
 
 
@@ -131,6 +220,8 @@ def build_ass(
     outline = max(1, int(round(font_size * style.stroke * 0.85)))
     shadow = max(2, int(round(font_size * 0.06))) if style.shadow else 0
     margin_h = max(24, int(round(width * 0.07)))
+    max_text_width = max(100.0, float(width - 2 * margin_h))
+    pop_scale = 1.12 if style.animate else 1.0
     # Alignment 5 = middle-center anchored at exact (width/2, height * style.position).
     pos_x = width // 2
     pos_y = int(round(height * style.position))
@@ -145,7 +236,8 @@ def build_ass(
         [
             "[Script Info]",
             "ScriptType: v4.00+",
-            "WrapStyle: 0",
+            # WrapStyle: 2 prevents libass from dynamically re-wrapping lines mid-animation.
+            "WrapStyle: 2",
             "ScaledBorderAndShadow: yes",
             f"PlayResX: {width}",
             f"PlayResY: {height}",
@@ -165,6 +257,25 @@ def build_ass(
     events: list[str] = []
     for cap in captions:
         words = [w.text for w in cap.words]
+        eff_font_size, break_after_idx = _layout_caption(
+            words,
+            style,
+            font_size=font_size,
+            outline=outline,
+            max_width=max_text_width,
+            pop_scale=pop_scale,
+        )
+        eff_outline = (
+            max(1, int(round(eff_font_size * style.stroke * 0.85)))
+            if eff_font_size != font_size
+            else outline
+        )
+        eff_shadow = (
+            (max(2, int(round(eff_font_size * 0.06))) if style.shadow else 0)
+            if eff_font_size != font_size
+            else shadow
+        )
+        fs_tag = f"\\fs{eff_font_size}\\bord{eff_outline}\\shad{eff_shadow}" if eff_font_size != font_size else ""
         for i, word in enumerate(cap.words):
             start = cap.start if i == 0 else word.start
             end = cap.words[i + 1].start if i + 1 < len(cap.words) else cap.end
@@ -179,12 +290,13 @@ def build_ass(
                 base_primary=primary,
                 highlight_primary=highlight,
                 base_outline=outline_col,
-                base_border=outline,
-                base_shadow=shadow,
+                base_border=eff_outline,
+                base_shadow=eff_shadow,
                 pill_text_color=pill_text,
                 word_dur_ms=word_dur_ms,
+                break_after_idx=break_after_idx,
             )
-            prefix = f"{{\\an5\\pos({pos_x},{pos_y})}}"
+            prefix = f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}}}"
             events.append(
                 f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{prefix}{body}"
             )

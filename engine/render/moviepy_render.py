@@ -5,12 +5,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from semente.media import smartcrop
-from semente.render.captions import build_captions, refine_clip_bounds
-from semente.ai.clips import Clip
-from semente.core.config import Settings
-from semente.render.subtitles import caption_clips
-from semente.core.timeparse import format_time
+from engine.media import smartcrop
+from engine.render.captions import build_captions, refine_clip_bounds
+from engine.ai.clips import Clip
+from engine.core.config import Settings
+from engine.render.subtitles import caption_clips
+from engine.core.timeparse import format_time
 
 
 def crop_box(src_w: int, src_h: int, target_w: int, target_h: int) -> tuple[int, int]:

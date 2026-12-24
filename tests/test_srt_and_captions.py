@@ -1,7 +1,7 @@
 import pytest
 
-from semente.render.captions import approximate_words, build_captions
-from semente.media.srt import parse_srt
+from engine.render.captions import approximate_words, build_captions
+from engine.media.srt import parse_srt
 
 SRT = (
     "1\r\n00:00:00,000 --> 00:00:03,600\r\nHola mundo\r\n\r\n"
@@ -63,3 +63,27 @@ def test_build_captions_breaks_on_pauses_and_clips_to_range():
 def test_build_captions_without_word_timestamps():
     caps = build_captions([{"start": 0, "end": 3, "text": "una frase sin palabras"}], 0, 3, max_words=2)
     assert [len(c.words) for c in caps] == [2, 2]
+
+
+def test_build_ass_disables_dynamic_rewrap_and_keeps_layout_stable():
+    from engine.core.config import SubtitleStyle
+    from engine.render.ass import build_ass
+
+    # Exact phrase from the reported bug frame ("MANDAMENTOS, ENTREGAR PARA").
+    segments = [_seg(0, 1.5, "mandamentos,", "entregar", "para")]
+    caps = build_captions(segments, clip_start=0, clip_end=1.5, max_words=3)
+    ass_text, _ = build_ass(caps, (1080, 1920), SubtitleStyle(animate=True, size=0.06))
+
+    assert "WrapStyle: 2" in ass_text
+    dialogues = [line for line in ass_text.splitlines() if line.startswith("Dialogue:")]
+    assert len(dialogues) == 3
+    # Every frame of the same caption must share the exact same line break count (`\N`).
+    assert len({d.count("\\N") for d in dialogues}) == 1
+    # Very long words must split explicitly and consistently across all frames.
+    long_seg = [_seg(0, 2.0, "extraordinariamente", "incompreensível", "responsabilidade")]
+    long_caps = build_captions(long_seg, clip_start=0, clip_end=2.0, max_words=3)
+    long_ass, _ = build_ass(long_caps, (1080, 1920), SubtitleStyle(animate=True, size=0.06))
+    long_dialogues = [line for line in long_ass.splitlines() if line.startswith("Dialogue:")]
+    assert len(long_dialogues) == 3
+    assert all("\\N" in d for d in long_dialogues)
+    assert len({d.count("\\N") for d in long_dialogues}) == 1

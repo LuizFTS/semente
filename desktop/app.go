@@ -2,11 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -55,22 +63,64 @@ type TranscriptEdit struct {
 }
 
 type App struct {
-	ctx    context.Context
-	bridge *pythonBridge
-	infoMu sync.RWMutex
-	info   AppInfo
+	ctx          context.Context
+	bridge       *pythonBridge
+	infoMu       sync.RWMutex
+	info         AppInfo
+	mediaMu      sync.RWMutex
+	sourcePath   string
+	previewDir   string
+	previewFiles map[string]string
+	previewOrder []string
+	mediaServer  *http.Server
+	mediaBaseURL string
+	mediaToken   string
 }
 
 func NewApp() *App {
 	a := &App{
-		info: AppInfo{Version: "0.2.0"},
+		info:         AppInfo{Version: "0.2.0"},
+		previewFiles: make(map[string]string),
 	}
 	a.bridge = newPythonBridge(a.handleBridgeEvent)
 	return a
 }
 
+func (a *App) startMediaServer() error {
+	a.mediaMu.Lock()
+	defer a.mediaMu.Unlock()
+	if a.mediaServer != nil {
+		return nil
+	}
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(buf[:])
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("falha ao iniciar servidor de preview local: %w", err)
+	}
+	srv := &http.Server{Handler: a.mediaHandler(token)}
+	a.mediaToken = token
+	a.mediaServer = srv
+	a.mediaBaseURL = "http://" + ln.Addr().String() + "/" + token
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return nil
+}
+
+func (a *App) GetMediaBaseURL() string {
+	_ = a.startMediaServer()
+	a.mediaMu.RLock()
+	defer a.mediaMu.RUnlock()
+	return a.mediaBaseURL
+}
+
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	_ = a.startMediaServer()
 	go func() {
 		if err := a.bridge.start(); err != nil {
 			runtime.EventsEmit(a.ctx, "bridge:error", map[string]any{"message": err.Error()})
@@ -85,6 +135,22 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) shutdown(_ context.Context) {
 	a.bridge.stop()
+	a.mediaMu.Lock()
+	srv := a.mediaServer
+	a.mediaServer = nil
+	a.mediaBaseURL = ""
+	a.mediaToken = ""
+	dir := a.previewDir
+	a.previewDir = ""
+	a.previewFiles = make(map[string]string)
+	a.previewOrder = nil
+	a.mediaMu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 func (a *App) handleBridgeEvent(evt map[string]any) {
@@ -102,10 +168,182 @@ func (a *App) handleBridgeEvent(evt map[string]any) {
 			a.info.FFmpeg = ff
 		}
 		a.infoMu.Unlock()
+	} else if evType == "analyzed" {
+		if data, ok := evt["data"].(map[string]any); ok {
+			if src, ok := data["source"].(map[string]any); ok {
+				if p, ok := src["path"].(string); ok && p != "" {
+					a.mediaMu.Lock()
+					a.sourcePath = p
+					a.mediaMu.Unlock()
+				}
+			}
+		}
 	}
 	if a.ctx != nil && evType != "" {
 		runtime.EventsEmit(a.ctx, "bridge:"+evType, evt)
 	}
+}
+
+func videoContentType(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".mkv":
+		return "video/x-matroska"
+	case ".avi":
+		return "video/x-msvideo"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+func serveLocalVideo(w http.ResponseWriter, r *http.Request, path string) {
+	if path == "" {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || stat.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", videoContentType(path))
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	http.ServeContent(w, r, filepath.Base(path), stat.ModTime(), f)
+}
+
+func (a *App) mediaHandler(token string) http.Handler {
+	prefix := "/" + token
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Range")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.URL.Path {
+		case prefix + "/source":
+			a.mediaMu.RLock()
+			p := a.sourcePath
+			a.mediaMu.RUnlock()
+			serveLocalVideo(w, r, p)
+		case prefix + "/preview":
+			id := r.URL.Query().Get("id")
+			a.mediaMu.RLock()
+			p := a.previewFiles[id]
+			a.mediaMu.RUnlock()
+			serveLocalVideo(w, r, p)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func (a *App) GeneratePreview(start, end float64) (string, error) {
+	if err := a.startMediaServer(); err != nil {
+		return "", err
+	}
+	a.mediaMu.RLock()
+	src := a.sourcePath
+	baseURL := a.mediaBaseURL
+	a.mediaMu.RUnlock()
+	if src == "" {
+		return "", errors.New("nenhum vídeo carregado para preview")
+	}
+	if start < 0 {
+		start = 0
+	}
+	dur := end - start
+	if dur <= 0.1 {
+		return "", errors.New("intervalo inválido para preview")
+	}
+	if dur > 180 {
+		dur = 180
+	}
+
+	a.mediaMu.Lock()
+	if a.previewDir == "" {
+		dir, err := os.MkdirTemp("", "semente-preview-*")
+		if err != nil {
+			a.mediaMu.Unlock()
+			return "", fmt.Errorf("falha ao criar pasta de preview: %w", err)
+		}
+		a.previewDir = dir
+	}
+	dir := a.previewDir
+	a.mediaMu.Unlock()
+
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(buf[:])
+	outPath := filepath.Join(dir, token+".mp4")
+
+	cmd := exec.Command(
+		"ffmpeg",
+		"-nostdin",
+		"-y",
+		"-v", "error",
+		"-ss", fmt.Sprintf("%.3f", start),
+		"-t", fmt.Sprintf("%.3f", dur),
+		"-i", src,
+		"-map", "0:v:0",
+		"-map", "0:a:0?",
+		"-vf", "scale='min(640,iw)':-2",
+		"-c:v", "libx264",
+		"-preset", "ultrafast",
+		"-crf", "30",
+		"-pix_fmt", "yuv420p",
+		"-c:a", "aac",
+		"-b:a", "96k",
+		"-movflags", "+faststart",
+		outPath,
+	)
+	if goruntime.GOOS == "windows" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		_ = os.Remove(outPath)
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("falha ao gerar preview: %s", msg)
+	}
+
+	a.mediaMu.Lock()
+	a.previewFiles[token] = outPath
+	a.previewOrder = append(a.previewOrder, token)
+	// Keep at most 3 temporary preview clips on disk.
+	for len(a.previewOrder) > 3 {
+		old := a.previewOrder[0]
+		a.previewOrder = a.previewOrder[1:]
+		if oldPath, ok := a.previewFiles[old]; ok {
+			_ = os.Remove(oldPath)
+			delete(a.previewFiles, old)
+		}
+	}
+	a.mediaMu.Unlock()
+
+	return baseURL + "/preview?id=" + token, nil
 }
 
 func (a *App) GetAppInfo() AppInfo {

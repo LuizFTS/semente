@@ -1,6 +1,6 @@
 import pytest
 
-from semente.core.timeparse import format_time, parse_range, parse_time
+from engine.core.timeparse import format_time, parse_range, parse_time
 
 
 @pytest.mark.parametrize(

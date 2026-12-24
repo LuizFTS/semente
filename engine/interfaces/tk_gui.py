@@ -13,11 +13,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
 
-from semente import __version__
-from semente.interfaces.cli import output_paths, write_metadata
-from semente.ai.clips import Clip, validate_clip
-from semente.core.config import Settings, SubtitleStyle
-from semente.core.timeparse import format_time, parse_time
+from engine import __version__
+from engine.interfaces.cli import output_paths, write_metadata
+from engine.ai.clips import Clip, validate_clip
+from engine.core.config import Settings, SubtitleStyle
+from engine.core.timeparse import format_time, parse_time
 
 # Palette: calm slate light theme that renders cleanly with ttk "clam" on Windows/macOS/Linux.
 BG = "#F4F6F9"
@@ -1409,9 +1409,9 @@ class MiscoshortsApp:
         source = None
         video = None
         try:
-            from semente.media.download import get_source
-            from semente.ai.llm import find_clips, format_transcript
-            from semente.media.transcribe import engine_label, transcribe
+            from engine.media.download import get_source
+            from engine.ai.llm import find_clips, format_transcript
+            from engine.media.transcribe import engine_label, transcribe
 
             self._emit_status("Obtendo vídeo...")
             self._emit_progress(0.0, "", "determinate")
@@ -1425,7 +1425,7 @@ class MiscoshortsApp:
             )
 
             self._emit_status("Lendo duração do vídeo...")
-            from semente.render.ffmpeg_render import ffmpeg_available, probe_video
+            from engine.render.ffmpeg_render import ffmpeg_available, probe_video
 
             if settings.render_engine == "ffmpeg" and ffmpeg_available():
                 duration = probe_video(source.path).duration
@@ -1589,13 +1589,13 @@ class MiscoshortsApp:
     ) -> None:
         video = None
         try:
-            from semente.render.ffmpeg_render import ffmpeg_available, render_clip_ffmpeg
+            from engine.render.ffmpeg_render import ffmpeg_available, render_clip_ffmpeg
 
             use_ffmpeg = settings.render_engine == "ffmpeg" and ffmpeg_available()
             if not use_ffmpeg:
                 from moviepy import VideoFileClip
 
-                from semente.render.moviepy_render import render_clip
+                from engine.render.moviepy_render import render_clip
 
                 video = VideoFileClip(str(source.path))
 

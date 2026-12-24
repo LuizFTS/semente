@@ -26,6 +26,8 @@ declare global {
           PickSaveFile(defaultName: string): Promise<string>;
           PickFontFile(): Promise<string>;
           OpenFolder(path: string): Promise<void>;
+          GeneratePreview(start: number, end: number): Promise<string>;
+          GetMediaBaseURL(): Promise<string>;
         };
       };
     };
@@ -63,6 +65,9 @@ export class BridgeService {
   readonly settings = signal<Settings>(defaultSettings());
   readonly defaultOutput = signal('output/short_con_subs.mp4');
   readonly analyzedSource = signal('');
+  readonly sourcePath = signal('');
+  readonly sourceVersion = signal(0);
+  readonly mediaBaseUrl = signal('');
 
   private unsubs: Array<() => void> = [];
   private listenersReady = false;
@@ -121,7 +126,7 @@ export class BridgeService {
               duration?: number;
               transcript_file?: string;
               formatted_transcript?: string;
-              source?: { original?: string };
+              source?: { original?: string; path?: string };
               proposals?: Array<Partial<ClipItem>>;
             };
           };
@@ -131,6 +136,8 @@ export class BridgeService {
             this.videoDuration.set(Number(d.duration || 0));
             this.transcriptFile.set(d.transcript_file || '');
             this.analyzedSource.set(d.source?.original || '');
+            this.sourcePath.set(d.source?.path || '');
+            this.sourceVersion.update((v) => v + 1);
             const text = d.formatted_transcript || '';
             this.transcriptLines.set(text ? text.split('\n') : []);
             const rawSegs = (d as { segments?: Array<{ start: number; end: number; text: string }> }).segments || [];
@@ -215,6 +222,10 @@ export class BridgeService {
       }
       const defOut = await this.api.DefaultOutputPath();
       if (defOut) this.defaultOutput.set(defOut);
+      if (this.api.GetMediaBaseURL) {
+        const base = await this.api.GetMediaBaseURL();
+        if (base) this.mediaBaseUrl.set(base);
+      }
       if (this.ready()) {
         const loaded = await this.api.GetSettings();
         if (loaded && loaded.backend) {
@@ -328,6 +339,22 @@ export class BridgeService {
 
   async openFolder(path: string): Promise<void> {
     if (this.api) await this.api.OpenFolder(path);
+  }
+
+  async generatePreview(start: number, end: number): Promise<string> {
+    if (!this.api?.GeneratePreview) {
+      throw new Error('Preview não disponível neste ambiente.');
+    }
+    return this.api.GeneratePreview(start, end);
+  }
+
+  async ensureMediaBaseUrl(): Promise<string> {
+    const existing = this.mediaBaseUrl();
+    if (existing) return existing;
+    if (!this.api?.GetMediaBaseURL) return '';
+    const base = await this.api.GetMediaBaseURL();
+    if (base) this.mediaBaseUrl.set(base);
+    return base;
   }
 
   appendLog(message: string, level = 'info'): void {

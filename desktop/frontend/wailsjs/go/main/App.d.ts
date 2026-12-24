@@ -8,7 +8,11 @@ export function Cancel():Promise<void>;
 
 export function DefaultOutputPath():Promise<string>;
 
+export function GeneratePreview(arg1:number,arg2:number):Promise<string>;
+
 export function GetAppInfo():Promise<main.AppInfo>;
+
+export function GetMediaBaseURL():Promise<string>;
 
 export function GetSettings():Promise<Record<string, any>>;
 

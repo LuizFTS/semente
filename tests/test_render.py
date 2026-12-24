@@ -6,10 +6,10 @@ import pytest
 
 moviepy = pytest.importorskip("moviepy")
 
-from semente.ai.clips import Clip  # noqa: E402
-from semente.core.config import Settings, SubtitleStyle  # noqa: E402
-from semente.render.moviepy_render import render_clip  # noqa: E402
-from semente.render.subtitles import load_font, render_caption  # noqa: E402
+from engine.ai.clips import Clip  # noqa: E402
+from engine.core.config import Settings, SubtitleStyle  # noqa: E402
+from engine.render.moviepy_render import render_clip  # noqa: E402
+from engine.render.subtitles import load_font, render_caption  # noqa: E402
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 

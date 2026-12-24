@@ -14,8 +14,16 @@ export function DefaultOutputPath() {
   return window['go']['main']['App']['DefaultOutputPath']();
 }
 
+export function GeneratePreview(arg1, arg2) {
+  return window['go']['main']['App']['GeneratePreview'](arg1, arg2);
+}
+
 export function GetAppInfo() {
   return window['go']['main']['App']['GetAppInfo']();
+}
+
+export function GetMediaBaseURL() {
+  return window['go']['main']['App']['GetMediaBaseURL']();
 }
 
 export function GetSettings() {

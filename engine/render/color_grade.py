@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from semente.core.config import VideoGrade
+    from engine.core.config import VideoGrade
 
 # Curated presets tuned for church/stage sermons, webcams and livestream captures.
 GRADE_PRESETS: dict[str, dict] = {

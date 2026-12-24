@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 from typing import Protocol
 
-from semente.core.cache import is_fresh, prune_expired
-from semente.ai.clips import Clip, parse_clips, select_best, validate_clip
-from semente.core.config import Settings
+from engine.core.cache import is_fresh, prune_expired
+from engine.ai.clips import Clip, parse_clips, select_best, validate_clip
+from engine.core.config import Settings
 
 # The transcript goes first and the instructions last: if a local server's context is too small
 # it drops the start of the prompt, and the instructions must survive.

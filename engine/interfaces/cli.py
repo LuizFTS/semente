@@ -8,10 +8,10 @@ import shutil
 import sys
 from pathlib import Path
 
-from semente import __version__
-from semente.ai.clips import Clip, validate_clip
-from semente.core.config import Settings
-from semente.core.timeparse import format_time, parse_range, parse_time
+from engine import __version__
+from engine.ai.clips import Clip, validate_clip
+from engine.core.config import Settings
+from engine.core.timeparse import format_time, parse_range, parse_time
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -207,10 +207,10 @@ def run(args: argparse.Namespace) -> int:
         raise SystemExit("--start e --end devem ser usados juntos")
 
     # Import the heavy modules only once the arguments are valid.
-    from semente.media.download import get_source
-    from semente.render.ffmpeg_render import ffmpeg_available, probe_video, render_clip_ffmpeg
-    from semente.ai.llm import find_clips
-    from semente.media.transcribe import transcribe
+    from engine.media.download import get_source
+    from engine.render.ffmpeg_render import ffmpeg_available, probe_video, render_clip_ffmpeg
+    from engine.ai.llm import find_clips
+    from engine.media.transcribe import transcribe
 
     use_ffmpeg = settings.render_engine == "ffmpeg" and ffmpeg_available()
     range_start = parse_time(args.range_start) if args.range_start else None
@@ -280,7 +280,7 @@ def run(args: argparse.Namespace) -> int:
             if use_ffmpeg:
                 render_clip_ffmpeg(source.path, clip, result["segments"], path, settings)
             else:
-                from semente.render.moviepy_render import render_clip
+                from engine.render.moviepy_render import render_clip
 
                 render_clip(video, clip, result["segments"], path, settings)
             write_metadata(path.with_suffix(".json"), clip, source)

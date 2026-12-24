@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from semente.interfaces import cli
-from semente.ai.clips import Clip
-from semente.render.moviepy_render import crop_box
+from engine.interfaces import cli
+from engine.ai.clips import Clip
+from engine.render.moviepy_render import crop_box
 
 
 def test_settings_from_args_overrides_env(monkeypatch):

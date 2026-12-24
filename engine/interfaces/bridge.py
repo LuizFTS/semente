@@ -2,7 +2,7 @@
 
 Run with::
 
-    python -m semente.interfaces.bridge
+    python -m engine.interfaces.bridge
 
 Every line written to stdout is a single JSON object (UTF-8). Any accidental third-party
 prints are redirected to stderr so the protocol stream stays strictly parseable.
@@ -19,14 +19,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from semente import __version__
-from semente.render.captions import apply_segment_text_edit
-from semente.interfaces.cli import output_paths, write_metadata
-from semente.ai.clips import Clip, validate_clip
-from semente.core.config import Settings, SubtitleStyle, VideoGrade
-from semente.media.download import Source
-from semente.render.ffmpeg_render import detect_video_encoder, ffmpeg_available, probe_video, render_clip_ffmpeg
-from semente.core.timeparse import format_time, parse_time
+from engine import __version__
+from engine.render.captions import apply_segment_text_edit
+from engine.interfaces.cli import output_paths, write_metadata
+from engine.ai.clips import Clip, validate_clip
+from engine.core.config import Settings, SubtitleStyle, VideoGrade
+from engine.media.download import Source
+from engine.render.ffmpeg_render import detect_video_encoder, ffmpeg_available, probe_video, render_clip_ffmpeg
+from engine.core.timeparse import format_time, parse_time
 
 
 def settings_to_dict(s: Settings) -> dict[str, Any]:
@@ -225,9 +225,9 @@ class BridgeServer:
         if range_start is not None and range_end is not None and range_end <= range_start:
             raise ValueError("O fim do período da mensagem deve ser maior que o início.")
 
-        from semente.media.download import get_source
-        from semente.ai.llm import find_clips, format_transcript
-        from semente.media.transcribe import cache_path, engine_label, transcribe
+        from engine.media.download import get_source
+        from engine.ai.llm import find_clips, format_transcript
+        from engine.media.transcribe import cache_path, engine_label, transcribe
 
         self._cleanup_source()
         output = Path(output_str)
@@ -412,7 +412,7 @@ class BridgeServer:
             if not use_ffmpeg:
                 from moviepy import VideoFileClip
 
-                from semente.render.moviepy_render import render_clip
+                from engine.render.moviepy_render import render_clip
 
                 video = VideoFileClip(str(self._source.path))
 

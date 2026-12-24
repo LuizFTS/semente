@@ -85,9 +85,9 @@ Inclui rejeição de outliers por mediana, suavização centrada sem atraso e `s
 
 ```mermaid
 flowchart LR
-    UI["Desktop Semente<br/>Wails v2 (Go) + Angular 22"] <-->|"NDJSON (stdin/stdout)"| BR["semente/interfaces/bridge.py"]
+    UI["Desktop Semente<br/>Wails v2 (Go) + Angular 22"] <-->|"NDJSON (stdin/stdout)"| BR["engine/interfaces/bridge.py"]
     BR --> PY["Engine Python<br/>core / media / ai"]
-    PY --> FF["FFmpeg + libass + GPU<br/>semente/render/"]
+    PY --> FF["FFmpeg + libass + GPU<br/>engine/render/"]
     FF --> OUT["output/*.mp4 + *.json"]
 ```
 
@@ -105,7 +105,7 @@ flowchart LR
 ├── docs/
 ├── scripts/                         # Atalhos legados (maker.py, gui.py, cutvideo.py)
 ├── tests/                           # Testes unitários e de renderização
-├── semente/                         # Engine Python
+├── engine/                         # Engine Python
 │   ├── __init__.py
 │   ├── __main__.py
 │   ├── core/
@@ -340,4 +340,4 @@ Por padrão, cada execução salva em `output/`:
 
 O motor base evoluiu a partir do projeto original open source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) de **Joaquín Ruiz**.
 
-Distribuído sob licença MIT. A fonte embutida Anton está licenciada sob [SIL Open Font License](semente/assets/fonts/OFL.txt).
+Distribuído sob licença MIT. A fonte embutida Anton está licenciada sob [SIL Open Font License](engine/assets/fonts/OFL.txt).

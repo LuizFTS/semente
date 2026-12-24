@@ -13,13 +13,13 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from semente.media import smartcrop
-from semente.render.ass import write_ass
-from semente.render.captions import build_captions, refine_clip_bounds
-from semente.render.color_grade import build_color_filters
-from semente.ai.clips import Clip
-from semente.core.config import Settings
-from semente.core.timeparse import format_time
+from engine.media import smartcrop
+from engine.render.ass import write_ass
+from engine.render.captions import build_captions, refine_clip_bounds
+from engine.render.color_grade import build_color_filters
+from engine.ai.clips import Clip
+from engine.core.config import Settings
+from engine.core.timeparse import format_time
 
 
 @dataclass
@@ -169,20 +169,6 @@ def crop_box(src_w: int, src_h: int, target_w: int, target_h: int) -> tuple[int,
     return src_w, int(round(src_w / target_ratio))
 
 
-def _reject_outliers(values: list[float | None]) -> list[float | None]:
-    """3-sample median filter over detected positions to ignore stray false positives."""
-    out = list(values)
-    n = len(values)
-    for i in range(n):
-        if values[i] is None:
-            continue
-        neighbors = [values[j] for j in (i - 1, i, i + 1) if 0 <= j < n and values[j] is not None]
-        if len(neighbors) == 3:
-            neighbors.sort()
-            out[i] = neighbors[1]
-    return out
-
-
 def _build_piecewise_x_expr(
     times: list[float],
     xs: list[int],
@@ -237,44 +223,15 @@ def _smart_crop_x_expr(
     sample_fps = max(0.25, min(1.0, max_samples / dur))
     est_frames = max(1, min(max_samples, int(round(dur * sample_fps))))
 
-    log("Analisando enquadramento (rosto, corpo e movimento)...")
+    log("Analisando enquadramento (rosto, corpo e movimento — anti-slide)...")
     if progress is not None:
         progress(0.0, f"Analisando enquadramento (0/{est_frames})...")
 
-    frontal = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    frontal_alt2 = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_alt2.xml")
+    frontal_default = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
     hog = cv2.HOGDescriptor()
     hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-
-    def _detect_subject_x(gray: np.ndarray) -> tuple[float | None, str]:
-        # 1. Frontal face (most precise anchor for head/shoulders).
-        faces = frontal.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(16, 16))
-        if len(faces):
-            x, _, fw, _ = max(faces, key=lambda f: f[2] * f[3])
-            return (x + fw / 2.0) / scale, "face"
-
-        # 2. Profile face (looking left or right across the congregation).
-        p_left = profile.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(16, 16))
-        if len(p_left):
-            x, _, fw, _ = max(p_left, key=lambda f: f[2] * f[3])
-            return (x + fw / 2.0) / scale, "profile"
-
-        flipped = cv2.flip(gray, 1)
-        p_right = profile.detectMultiScale(flipped, scaleFactor=1.1, minNeighbors=5, minSize=(16, 16))
-        if len(p_right):
-            x, _, fw, _ = max(p_right, key=lambda f: f[2] * f[3])
-            cx_flipped = x + fw / 2.0
-            return (sw - cx_flipped) / scale, "profile"
-
-        # 3. Standing person (works when preacher looks down at the Bible or stands further back).
-        rects, weights = hog.detectMultiScale(gray, winStride=(8, 8), padding=(8, 8), scale=1.06)
-        if len(rects):
-            best_i = int(np.argmax(weights)) if len(weights) else 0
-            if float(weights[best_i]) >= 0.4:
-                x, _, rw, _ = rects[best_i]
-                return (x + rw / 2.0) / scale, "body"
-
-        return None, ""
 
     cmd = [
         "ffmpeg",
@@ -294,15 +251,13 @@ def _smart_crop_x_expr(
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "gray",
+        "bgr24",
         "-",
     ]
-    frame_bytes = sw * sh
+    frame_bytes = sw * sh * 3
     times: list[float] = []
-    centers: list[float | None] = []
-    motion_centers: list[float | None] = []
-    prev_gray: np.ndarray | None = None
-    counts = {"face": 0, "profile": 0, "body": 0, "motion": 0}
+    grays: list[np.ndarray] = []
+    skins: list[np.ndarray | None] = []
 
     try:
         proc = subprocess.Popen(
@@ -321,35 +276,14 @@ def _smart_crop_x_expr(
                 buf = proc.stdout.read(frame_bytes)
                 if len(buf) < frame_bytes:
                     break
-                gray = np.frombuffer(buf, dtype=np.uint8).reshape((sh, sw)).copy()
-                cx, kind = _detect_subject_x(gray)
-                centers.append(cx)
-                if kind:
-                    counts[kind] += 1
-
-                # Always collect horizontal motion center as zero-cost fallback.
-                if prev_gray is not None:
-                    diff = cv2.absdiff(gray, prev_gray)
-                    _, mask = cv2.threshold(diff, 18, 255, cv2.THRESH_BINARY)
-                    # Ignore very bottom band (lower thirds/bars) and focus on speaker zone.
-                    roi = mask[int(sh * 0.08) : int(sh * 0.90), :]
-                    col_energy = roi.sum(axis=0).astype(np.float64)
-                    total_e = float(col_energy.sum())
-                    if total_e > 255 * 25:
-                        xs_idx = np.arange(sw, dtype=np.float64)
-                        motion_cx = float((col_energy * xs_idx).sum() / total_e) / scale
-                        motion_centers.append(motion_cx)
-                    else:
-                        motion_centers.append(None)
-                else:
-                    motion_centers.append(None)
-                prev_gray = gray
-
+                bgr = np.frombuffer(buf, dtype=np.uint8).reshape((sh, sw, 3)).copy()
+                grays.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
+                skins.append(smartcrop.compute_skin_mask(bgr, is_bgr=True))
                 times.append(idx / sample_fps)
                 idx += 1
                 if progress is not None:
-                    pct = min(100.0, (idx / est_frames) * 100.0)
-                    progress(pct, f"Analisando enquadramento ({idx}/{est_frames})")
+                    pct = min(100.0, (idx / est_frames) * 80.0)
+                    progress(pct, f"Lendo quadros ({idx}/{est_frames})")
         finally:
             try:
                 proc.wait(timeout=5)
@@ -366,27 +300,76 @@ def _smart_crop_x_expr(
         log("Poucas amostras de vídeo: recorte centralizado")
         return str(center_default)
 
-    # Merge face/profile/body detections with motion fallback for gaps.
-    merged: list[float | None] = []
-    det_found = 0
-    for c, mc in zip(centers, motion_centers, strict=False):
-        if c is not None:
-            merged.append(c)
-            det_found += 1
-        elif mc is not None:
-            merged.append(mc)
-            counts["motion"] += 1
-        else:
-            merged.append(None)
+    # Detect and cover any persistent slide/PiP presentation overlay BEFORE tracking.
+    slide_boxes = smartcrop.detect_persistent_slide_boxes(grays)
+    if slide_boxes:
+        desc = ", ".join(
+            f"x={int(round(b[0] * 100 / sw))}%-{int(round(b[2] * 100 / sw))}% "
+            f"y={int(round(b[1] * 100 / sh))}%-{int(round(b[3] * 100 / sh))}%"
+            for b in slide_boxes
+        )
+        log(f"Slide/apresentação detectado e isolado na análise: {desc}")
 
+    frame_candidates: list[list[smartcrop.Detection]] = []
+    motion_centers: list[float | None] = []
+    col_activity = np.zeros(sw, dtype=np.float64)
+    prev_masked_gray: np.ndarray | None = None
+    slide_transitions = 0
+
+    for idx, (gray, skin) in enumerate(zip(grays, skins, strict=False)):
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Renderização cancelada pelo usuário.")
+        masked_gray = smartcrop.mask_slide_boxes(gray.copy(), slide_boxes, fill=128)
+        masked_skin = (
+            smartcrop.mask_slide_boxes(skin.copy(), slide_boxes, fill=0) if skin is not None else None
+        )
+        cands = smartcrop.detect_subject_candidates(
+            masked_gray,
+            masked_skin,
+            frontal_alt2,
+            frontal_default,
+            profile,
+            hog,
+            scale=scale,
+        )
+        frame_candidates.append(cands)
+
+        # Concentrated motion peak fallback (ignores slide overlay animations and full-slide transitions).
+        if prev_masked_gray is not None:
+            diff = cv2.absdiff(masked_gray, prev_masked_gray)
+            _, mask = cv2.threshold(diff, 18, 255, cv2.THRESH_BINARY)
+            smartcrop.mask_slide_boxes(mask, slide_boxes, fill=0)
+            roi = mask[int(sh * 0.08) : int(sh * 0.90), :]
+            mc, col_e = smartcrop.motion_peak_x(roi, sw, scale)
+            if col_e is None:
+                slide_transitions += 1
+            else:
+                col_activity += col_e
+            motion_centers.append(mc)
+        else:
+            motion_centers.append(None)
+        prev_masked_gray = masked_gray
+        if progress is not None:
+            pct = 80.0 + min(20.0, ((idx + 1) / n_frames) * 20.0)
+            progress(pct, f"Analisando enquadramento ({idx + 1}/{n_frames})")
+
+    merged, counts = smartcrop.select_subject_positions(
+        frame_candidates,
+        motion_centers,
+        col_activity.tolist(),
+        float(info.width),
+    )
+
+    min_x0, max_x0 = smartcrop.safe_crop_x_bounds(slide_boxes, sw, info.width, crop_w)
     total_hits = sum(1 for v in merged if v is not None)
     if total_hits < max(2, int(n_frames * 0.15)):
+        fallback_x = int(min(max(center_default, min_x0), max_x0))
         log("Nenhum pregador/movimento detectado com segurança: recorte centralizado")
-        return str(center_default)
+        return str(fallback_x)
 
-    cleaned = _reject_outliers(merged)
+    cleaned = smartcrop.reject_outliers(merged)
     # Zero-lag tracking: fill gaps cleanly, apply centered smoothing so the camera
-    # stays right on the preacher even when walking quickly across the stage.
+    # stays right on the preacher even when walking across the stage.
     first_valid = next((v for v in cleaned if v is not None), info.width / 2)
     filled: list[float] = []
     last = first_valid
@@ -405,10 +388,16 @@ def _smart_crop_x_expr(
         else:
             smoothed.append(avg)
 
-    xs = [int(min(max(round(cx - crop_w / 2), 0), info.width - crop_w)) for cx in smoothed]
+    xs = [int(min(max(round(cx - crop_w / 2), min_x0), max_x0)) for cx in smoothed]
+    extra_parts: list[str] = []
+    if slide_boxes:
+        extra_parts.append(f"slides isolados={len(slide_boxes)}")
+    if slide_transitions:
+        extra_parts.append(f"transições ignoradas={slide_transitions}")
+    extra = f", {', '.join(extra_parts)}" if extra_parts else ""
     log(
         f"Enquadramento inteligente ativo: {total_hits}/{n_frames} amostras "
-        f"(rosto={counts['face']}, perfil={counts['profile']}, corpo={counts['body']}, mov={counts['motion']})"
+        f"(rosto={counts['face']}, perfil={counts['profile']}, corpo={counts['body']}, mov={counts['motion']}{extra})"
     )
     return _build_piecewise_x_expr(times, xs, max_segments=24)
 

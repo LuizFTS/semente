@@ -1,3 +1,3 @@
-from semente.interfaces.cli import main
+from engine.interfaces.cli import main
 
 raise SystemExit(main())

@@ -37,8 +37,8 @@ all = ["semente[faster,smartcrop]"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-semente = "semente.interfaces.cli:main"
-semente-gui = "semente.interfaces.tk_gui:main"
+semente = "engine.interfaces.cli:main"
+semente-gui = "engine.interfaces.tk_gui:main"
 
 [project.urls]
 Homepage = "https://github.com/JoaquinRuiz/miscoshorts-ai"
@@ -46,13 +46,13 @@ Tutorial = "https://youtu.be/zukJLVUwMxA"
 Issues = "https://github.com/JoaquinRuiz/miscoshorts-ai/issues"
 
 [tool.setuptools.packages.find]
-include = ["semente*"]
+include = ["engine*"]
 
 [tool.setuptools.dynamic]
-version = { attr = "semente.__version__" }
+version = { attr = "engine.__version__" }
 
 [tool.setuptools.package-data]
-semente = ["assets/fonts/*"]
+engine = ["assets/fonts/*"]
 
 [tool.ruff]
 line-length = 110
@@ -63,7 +63,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["semente"]
+known-first-party = ["engine"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

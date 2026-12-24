@@ -8,11 +8,20 @@ import { IconComponent } from '../../shared/components/icon';
 import { StepperComponent } from '../../shared/components/stepper';
 import { TimeInputComponent } from '../../shared/components/time-input';
 import { ClipCardComponent } from './clip-card';
+import { ClipPreviewComponent } from './clip-preview';
 
 @Component({
   selector: 'app-proposals-view',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent, StepperComponent, TimeInputComponent, ClipCardComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    IconComponent,
+    StepperComponent,
+    TimeInputComponent,
+    ClipCardComponent,
+    ClipPreviewComponent,
+  ],
   template: `
     <div class="view-enter">
       <div class="page-head">
@@ -75,6 +84,12 @@ import { ClipCardComponent } from './clip-card';
                   Remover
                 </button>
               </div>
+              <app-clip-preview
+                [start]="previewStart"
+                [end]="previewEnd"
+                [hasSource]="!!bridge.sourcePath()"
+                [sourceVersion]="bridge.sourceVersion()"
+                [segments]="bridge.transcriptSegments()" />
               <div class="field">
                 <label class="field-label">Título</label>
                 <input type="text" [(ngModel)]="editTitle" />
@@ -154,6 +169,28 @@ export class ProposalsViewComponent {
 
   fmt(sec: number): string {
     return formatTime(sec);
+  }
+
+  get previewStart(): number {
+    try {
+      const parsed = parseTime(this.editStart);
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    } catch {
+      // Fall back to saved clip value while typing.
+    }
+    const list = this.bridge.proposals();
+    return this.selectedIdx !== null && list[this.selectedIdx] ? list[this.selectedIdx].start : 0;
+  }
+
+  get previewEnd(): number {
+    try {
+      const parsed = parseTime(this.editEnd);
+      if (Number.isFinite(parsed) && parsed > this.previewStart) return parsed;
+    } catch {
+      // Fall back to saved clip value while typing.
+    }
+    const list = this.bridge.proposals();
+    return this.selectedIdx !== null && list[this.selectedIdx] ? list[this.selectedIdx].end : 0;
   }
 
   private loadEditor(c: ClipItem): void {

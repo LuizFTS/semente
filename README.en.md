@@ -85,9 +85,9 @@ Includes 3-sample median outlier rejection, zero-lag centered smoothing, and `se
 
 ```mermaid
 flowchart LR
-    UI["Semente Desktop<br/>Wails v2 (Go) + Angular 22"] <-->|"NDJSON (stdin/stdout)"| BR["semente/interfaces/bridge.py"]
+    UI["Semente Desktop<br/>Wails v2 (Go) + Angular 22"] <-->|"NDJSON (stdin/stdout)"| BR["engine/interfaces/bridge.py"]
     BR --> PY["Python Engine<br/>core / media / ai"]
-    PY --> FF["FFmpeg + libass + GPU<br/>semente/render/"]
+    PY --> FF["FFmpeg + libass + GPU<br/>engine/render/"]
     FF --> OUT["output/*.mp4 + *.json"]
 ```
 
@@ -105,7 +105,7 @@ flowchart LR
 ├── docs/
 ├── scripts/                         # Legacy launchers (maker.py, gui.py, cutvideo.py)
 ├── tests/                           # Unit and render tests
-├── semente/                         # Python engine
+├── engine/                         # Python engine
 │   ├── __init__.py
 │   ├── __main__.py
 │   ├── core/
@@ -340,4 +340,4 @@ By default, every run saves into `output/`:
 
 The core engine evolved from the open-source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) project by **Joaquín Ruiz**.
 
-Licensed under the MIT License. The bundled Anton font is licensed under the [SIL Open Font License](semente/assets/fonts/OFL.txt).
+Licensed under the MIT License. The bundled Anton font is licensed under the [SIL Open Font License](engine/assets/fonts/OFL.txt).

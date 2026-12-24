@@ -16,9 +16,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from semente.core.cache import is_fresh, prune_expired
-from semente.core.config import Settings
-from semente.media.srt import parse_srt
+from engine.core.cache import is_fresh, prune_expired
+from engine.core.config import Settings
+from engine.media.srt import parse_srt
 
 
 def _audio_slice_args(start: float | None, end: float | None) -> list[str]:

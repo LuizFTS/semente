@@ -46,7 +46,7 @@ func findProjectRoot() (string, error) {
 	for _, start := range candidates {
 		dir := start
 		for i := 0; i < 6; i++ {
-			marker := filepath.Join(dir, "semente", "interfaces", "bridge.py")
+			marker := filepath.Join(dir, "engine", "interfaces", "bridge.py")
 			if st, err := os.Stat(marker); err == nil && !st.IsDir() {
 				return dir, nil
 			}
@@ -57,7 +57,7 @@ func findProjectRoot() (string, error) {
 			dir = parent
 		}
 	}
-	return "", errors.New("não foi possível localizar semente/interfaces/bridge.py na árvore de diretórios")
+	return "", errors.New("não foi possível localizar engine/interfaces/bridge.py na árvore de diretórios")
 }
 
 func findPython(projectRoot string) string {
@@ -94,7 +94,7 @@ func (b *pythonBridge) start() error {
 	}
 	py := findPython(root)
 
-	cmd := exec.Command(py, "-u", "-m", "semente.interfaces.bridge")
+	cmd := exec.Command(py, "-u", "-m", "engine.interfaces.bridge")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
 	if runtime.GOOS == "windows" {

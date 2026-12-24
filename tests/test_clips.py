@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from semente.ai.clips import Clip, parse_clips, select_best, strip_thinking, validate_clip
+from engine.ai.clips import Clip, parse_clips, select_best, strip_thinking, validate_clip
 
 
 def test_json_object_with_clips():

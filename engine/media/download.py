@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from semente.core.cache import is_fresh, prune_expired
+from engine.core.cache import is_fresh, prune_expired
 
 # Best MP4 video + M4A audio merged by yt-dlp (needs FFmpeg), falling back to the best single file.
 FORMAT = "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
