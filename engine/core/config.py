@@ -1,0 +1,178 @@
+"""Settings from environment variables (and an optional ``.env``), overridable from the CLI."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _load_dotenv() -> None:
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv(Path.cwd() / ".env", override=False)
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    value = os.getenv(name)
+    return value if value not in (None, "") else default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = _env(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on", "si", "sí")
+
+
+def _env_float(name: str, default: float) -> float:
+    value = _env(name)
+    return float(value) if value is not None else default
+
+
+def _env_int(name: str, default: int) -> int:
+    value = _env(name)
+    return int(value) if value is not None else default
+
+
+@dataclass
+class SubtitleStyle:
+    font: str | None = None  # path or font name; None = bundled Anton, then system fonts
+    size: float = 0.06  # fraction of the video height
+    color: str = "white"
+    highlight: str = "#FFD400"
+    stroke_color: str = "black"
+    stroke: float = 0.12  # fraction of the font size
+    position: float = 0.68  # vertical centre of the caption, fraction of the height
+    max_words: int = 3
+    uppercase: bool = True
+    animate: bool = True  # pop/scale animation when each word is spoken
+    shadow: bool = True  # soft drop shadow behind text
+    pill: bool = False  # rounded highlight box behind the active word
+
+
+@dataclass
+class VideoGrade:
+    preset: str = "clean"  # none | clean | warm | crisp | soft_light | custom
+    brightness: float = 0.0  # -0.3 .. 0.3
+    contrast: float = 1.05  # 0.7 .. 1.4
+    saturation: float = 0.96  # 0.5 .. 1.5
+    gamma: float = 1.04  # 0.75 .. 1.35 (lifts dark faces without clipping whites)
+    sharpness: float = 0.45  # 0.0 .. 1.5
+    warmth: float = 0.0  # -0.1 .. 0.1
+    denoise: bool = True
+    protect_highlights: bool = True
+
+
+@dataclass
+class Settings:
+    # LLM
+    backend: str = "gemini"
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-2.5-flash"
+    openai_base_url: str = "http://localhost:11434/v1"
+    openai_model: str = "qwen3:30b"
+    openai_api_key: str = "none"
+    chunk_chars: int | None = None  # None = backend default
+    temperature: float = 0.7
+    # Transcription
+    use_whisper_api: bool = False
+    whisper_api_url: str = "http://localhost:9191/inference"
+    whisper_engine: str = "openai-whisper"
+    whisper_model: str = "base"
+    language: str | None = None
+    cache_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "miscoshorts")
+    use_cache: bool = True
+    cache_ttl_days: float = 2.0  # keep cached videos, transcripts and LLM responses for 2 days
+    # Clips and rendering
+    count: int = 1
+    min_seconds: float = 30
+    max_seconds: float = 60
+    width: int = 1080
+    height: int = 1920
+    crop: str = "auto"  # auto | smart | center
+    subtitles: SubtitleStyle = field(default_factory=SubtitleStyle)
+    # Editing polish
+    snap_words: bool = True  # snap clip edges to word/sentence boundaries
+    pad_start: float = 0.15  # breathing room before first word (s)
+    pad_end: float = 0.45  # breathing room after last word (s)
+    audio_fade_in: float = 0.08
+    audio_fade_out: float = 0.45
+    video_fade_out: float = 0.35
+    dynamic_zoom: bool = True  # subtle slow zoom-in across the clip
+    progress_bar: bool = False  # thin progress bar at the bottom edge
+    render_engine: str = "ffmpeg"  # ffmpeg | moviepy
+    video_encoder: str = "auto"  # auto | libx264 | h264_nvenc | h264_qsv | h264_amf
+    grade: VideoGrade = field(default_factory=VideoGrade)
+
+    @property
+    def llm_model(self) -> str:
+        return self.gemini_model if self.backend == "gemini" else self.openai_model
+
+    @property
+    def effective_chunk_chars(self) -> int:
+        if self.chunk_chars:
+            return self.chunk_chars
+        # Gemini has a huge context; local servers often default to 4k-8k tokens.
+        return 400_000 if self.backend == "gemini" else 10_000
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        _load_dotenv()
+        style = SubtitleStyle(
+            font=_env("SUBTITLE_FONT"),
+            size=_env_float("SUBTITLE_SIZE", SubtitleStyle.size),
+            color=_env("SUBTITLE_COLOR", SubtitleStyle.color),
+            highlight=_env("SUBTITLE_HIGHLIGHT", SubtitleStyle.highlight),
+            stroke_color=_env("SUBTITLE_STROKE_COLOR", SubtitleStyle.stroke_color),
+            position=_env_float("SUBTITLE_POSITION", SubtitleStyle.position),
+            max_words=_env_int("SUBTITLE_WORDS", SubtitleStyle.max_words),
+            uppercase=_env_bool("SUBTITLE_UPPERCASE", SubtitleStyle.uppercase),
+            animate=_env_bool("SUBTITLE_ANIMATE", SubtitleStyle.animate),
+            shadow=_env_bool("SUBTITLE_SHADOW", SubtitleStyle.shadow),
+            pill=_env_bool("SUBTITLE_PILL", SubtitleStyle.pill),
+        )
+        cache_dir = _env("SEMENTE_CACHE_DIR") or _env("MISCOSHORTS_CACHE_DIR")
+        chunk = _env("MAX_TRANSCRIPT_CHARS")
+        grade = VideoGrade(
+            preset=_env("VIDEO_GRADE_PRESET", VideoGrade.preset).lower(),
+            brightness=_env_float("VIDEO_BRIGHTNESS", VideoGrade.brightness),
+            contrast=_env_float("VIDEO_CONTRAST", VideoGrade.contrast),
+            saturation=_env_float("VIDEO_SATURATION", VideoGrade.saturation),
+            gamma=_env_float("VIDEO_GAMMA", VideoGrade.gamma),
+            sharpness=_env_float("VIDEO_SHARPNESS", VideoGrade.sharpness),
+            warmth=_env_float("VIDEO_WARMTH", VideoGrade.warmth),
+            denoise=_env_bool("VIDEO_DENOISE", VideoGrade.denoise),
+            protect_highlights=_env_bool("VIDEO_PROTECT_HIGHLIGHTS", VideoGrade.protect_highlights),
+        )
+        return cls(
+            backend=_env("CEREBRO_BACKEND", "gemini").lower(),
+            gemini_api_key=_env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY"),
+            gemini_model=_env("GEMINI_MODEL", cls.gemini_model),
+            openai_base_url=_env("OPENAI_BASE_URL", cls.openai_base_url),
+            openai_model=_env("OPENAI_MODEL", cls.openai_model),
+            openai_api_key=_env("OPENAI_API_KEY", cls.openai_api_key),
+            chunk_chars=int(chunk) if chunk else None,
+            use_whisper_api=_env_bool("USE_WHISPER_API", False),
+            whisper_api_url=_env("WHISPER_API_URL", cls.whisper_api_url),
+            whisper_engine=_env("WHISPER_ENGINE", cls.whisper_engine).lower(),
+            whisper_model=_env("WHISPER_MODEL", cls.whisper_model),
+            language=_env("WHISPER_LANGUAGE"),
+            cache_dir=Path(cache_dir).expanduser() if cache_dir else Path.home() / ".cache" / "miscoshorts",
+            cache_ttl_days=_env_float("CACHE_TTL_DAYS", cls.cache_ttl_days),
+            crop=_env("CROP_MODE", cls.crop).lower(),
+            subtitles=style,
+            snap_words=_env_bool("SNAP_TO_WORDS", cls.snap_words),
+            pad_start=_env_float("CLIP_PAD_START", cls.pad_start),
+            pad_end=_env_float("CLIP_PAD_END", cls.pad_end),
+            audio_fade_in=_env_float("AUDIO_FADE_IN", cls.audio_fade_in),
+            audio_fade_out=_env_float("AUDIO_FADE_OUT", cls.audio_fade_out),
+            video_fade_out=_env_float("VIDEO_FADE_OUT", cls.video_fade_out),
+            dynamic_zoom=_env_bool("DYNAMIC_ZOOM", cls.dynamic_zoom),
+            progress_bar=_env_bool("VIDEO_PROGRESS_BAR", cls.progress_bar),
+            render_engine=_env("RENDER_ENGINE", cls.render_engine).lower(),
+            video_encoder=_env("VIDEO_ENCODER", cls.video_encoder).lower(),
+            grade=grade,
+        )

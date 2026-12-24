@@ -1,0 +1,173 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+/build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.env
+.env.*
+!.env.example
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Video files
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.flv
+*.wmv
+*.webm
+*.m4v
+video_temp.*
+
+# Audio files
+*.mp3
+*.wav
+*.aac
+*.flac
+*.m4a
+*.ogg
+*.opus
+
+# Transcription & subtitle files
+transcripcion_completa.txt
+*.transcript
+*.srt
+*.vtt
+*.ass
+
+# yt-dlp partial downloads & cookies
+*.part
+*.ytdl
+cookies*.txt
+
+# Temporary files
+*.tmp
+*.temp
+temp/
+tmp/
+
+# Logs
+*.log
+logs/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# pytest
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# ruff
+.ruff_cache/
+
+# mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Pyre type checker
+.pyre/
+
+# pytype static type analyzer
+.pytype/
+
+# Cython debug symbols
+cython_debug/
+
+# API keys and secrets
+*.key
+*.pem
+*.crt
+*.cer
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+credentials*.json
+client_secret*.json
+*service-account*.json
+/config.py
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Model files (large)
+*.bin
+*.pth
+*.pt
+*.onnx
+*.h5
+*.pb
+*.safetensors
+*.pkl
+*.pickle
+/models/
+/checkpoints/
+
+# Cache directories
+.cache/
+cache/
+
+# Backup files
+*.bak
+*.backup
+*.old
+
+# Wails / Go / Windows binaries
+desktop/build/bin/
+*.exe
+*.exe~
+*.dll
+*.dylib
+desktop/frontend/package.json.md5
+
+# Semente / outputs
+output/
+short_con_subs*.json

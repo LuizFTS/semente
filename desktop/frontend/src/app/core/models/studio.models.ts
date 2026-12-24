@@ -1,0 +1,164 @@
+export interface SubtitleStyle {
+  font: string | null;
+  size: number;
+  color: string;
+  highlight: string;
+  stroke_color: string;
+  stroke: number;
+  position: number;
+  max_words: number;
+  uppercase: boolean;
+  animate: boolean;
+  shadow: boolean;
+  pill: boolean;
+}
+
+export interface VideoGrade {
+  preset: string;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  gamma: number;
+  sharpness: number;
+  warmth: number;
+  denoise: boolean;
+  protect_highlights: boolean;
+}
+
+export interface Settings {
+  backend: string;
+  gemini_api_key: string | null;
+  gemini_model: string;
+  openai_base_url: string;
+  openai_model: string;
+  openai_api_key: string;
+  chunk_chars: number | null;
+  temperature: number;
+  use_whisper_api: boolean;
+  whisper_api_url: string;
+  whisper_engine: string;
+  whisper_model: string;
+  language: string | null;
+  cache_dir: string;
+  use_cache: boolean;
+  count: number;
+  min_seconds: number;
+  max_seconds: number;
+  width: number;
+  height: number;
+  crop: string;
+  subtitles: SubtitleStyle;
+  snap_words: boolean;
+  pad_start: number;
+  pad_end: number;
+  audio_fade_in: number;
+  audio_fade_out: number;
+  video_fade_out: number;
+  dynamic_zoom: boolean;
+  progress_bar: boolean;
+  render_engine: string;
+  video_encoder: string;
+  grade: VideoGrade;
+}
+
+export interface ClipItem {
+  selected: boolean;
+  start: number;
+  end: number;
+  title: string;
+  reason: string;
+  score: number;
+  description: string;
+  hashtags: string[];
+}
+
+export interface TranscriptSegment {
+  index: number;
+  start: number;
+  end: number;
+  text: string;
+  originalText: string;
+}
+
+export interface ProgressEvent {
+  stage: string;
+  percent: number;
+  detail: string;
+  indeterminate: boolean;
+}
+
+export interface LogEntry {
+  level: string;
+  message: string;
+  time: string;
+}
+
+export interface AppInfo {
+  version: string;
+  projectRoot: string;
+  pythonPath: string;
+  encoder: string;
+  ffmpeg: boolean;
+  ready: boolean;
+}
+
+export function defaultSettings(): Settings {
+  return {
+    backend: 'gemini',
+    gemini_api_key: '',
+    gemini_model: 'gemini-2.5-flash',
+    openai_base_url: 'http://localhost:11434/v1',
+    openai_model: 'qwen3:30b',
+    openai_api_key: 'none',
+    chunk_chars: null,
+    temperature: 0.7,
+    use_whisper_api: false,
+    whisper_api_url: 'http://localhost:9191/inference',
+    whisper_engine: 'faster-whisper',
+    whisper_model: 'base',
+    language: 'pt',
+    cache_dir: '',
+    use_cache: true,
+    count: 1,
+    min_seconds: 30,
+    max_seconds: 60,
+    width: 1080,
+    height: 1920,
+    crop: 'auto',
+    subtitles: {
+      font: null,
+      size: 0.06,
+      color: '#FFFFFF',
+      highlight: '#FFD400',
+      stroke_color: '#000000',
+      stroke: 0.12,
+      position: 0.68,
+      max_words: 3,
+      uppercase: true,
+      animate: true,
+      shadow: true,
+      pill: false,
+    },
+    snap_words: true,
+    pad_start: 0.15,
+    pad_end: 0.45,
+    audio_fade_in: 0.08,
+    audio_fade_out: 0.45,
+    video_fade_out: 0.35,
+    dynamic_zoom: true,
+    progress_bar: false,
+    render_engine: 'ffmpeg',
+    video_encoder: 'auto',
+    grade: {
+      preset: 'clean',
+      brightness: 0.0,
+      contrast: 1.05,
+      saturation: 0.96,
+      gamma: 1.04,
+      sharpness: 0.45,
+      warmth: 0.0,
+      denoise: true,
+      protect_highlights: true,
+    },
+  };
+}
