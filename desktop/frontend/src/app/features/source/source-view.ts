@@ -118,16 +118,17 @@ import { ToggleComponent } from '../../shared/components/toggle';
         @if (mode === 'auto') {
           <div class="grid-3 view-enter">
             <div class="field">
-              <label class="field-label">Quantidade</label>
+              <label class="field-label">Nota mínima</label>
               <app-stepper
-                [min]="1"
-                [max]="20"
-                [step]="1"
-                [value]="bridge.settings().count"
-                (valueChange)="bridge.set({ count: $event })" />
+                [min]="0"
+                [max]="10"
+                [step]="0.5"
+                [decimals]="1"
+                [value]="bridge.settings().min_score"
+                (valueChange)="bridge.set({ min_score: $event })" />
             </div>
             <div class="field">
-              <label class="field-label">Mínimo</label>
+              <label class="field-label">Duração a partir de</label>
               <app-stepper
                 [min]="5"
                 [max]="300"
@@ -137,7 +138,7 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 (valueChange)="bridge.set({ min_seconds: $event })" />
             </div>
             <div class="field">
-              <label class="field-label">Máximo</label>
+              <label class="field-label">Duração até</label>
               <app-stepper
                 [min]="10"
                 [max]="600"
@@ -147,6 +148,11 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 (valueChange)="bridge.set({ max_seconds: $event })" />
             </div>
           </div>
+          <span class="field-hint">
+            A mensagem inteira é separada em trechos, e cada um recebe nota em
+            {{ bridge.settings().backend === 'none' ? 'gancho, sentido completo, mensagem e clareza' : 'gancho, sentido completo, mensagem, impacto e clareza' }}.
+            Todos que alcançam a nota mínima, sem nenhum critério abaixo de 7, viram proposta.
+          </span>
         } @else {
           <div class="grid-2 view-enter">
             <div class="field">

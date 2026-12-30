@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -26,6 +27,8 @@ type AppInfo struct {
 	Encoder     string `json:"encoder"`
 	FFmpeg      bool   `json:"ffmpeg"`
 	Ready       bool   `json:"ready"`
+	// Optional engines found by the bridge; the installer leaves some out.
+	Optional map[string]any `json:"optional"`
 }
 
 type TranscriptEdit struct {
@@ -46,11 +49,13 @@ type App struct {
 	mediaServer  *http.Server
 	mediaBaseURL string
 	mediaToken   string
+	installed    bool     // running from the installer, not from the project folder
+	updater      *updater // nil when this copy does not update itself
 }
 
 func NewApp() *App {
 	a := &App{
-		info:         AppInfo{Version: "0.3.0"},
+		info:         AppInfo{Version: version},
 		previewFiles: make(map[string]string),
 	}
 	// Python writes captions fonts, exact frames and proofs here; the media server reads them.
@@ -58,6 +63,13 @@ func NewApp() *App {
 		a.previewDir = dir
 	}
 	a.bridge = newPythonBridge(a.handleBridgeEvent, a.previewDir)
+	if root, err := findProjectRoot(); err == nil && bundledPython(root) != "" {
+		a.installed = true
+		useBundledPrograms(root)
+		if version != "dev" {
+			a.updater = newUpdater(root)
+		}
+	}
 	return a
 }
 
@@ -96,6 +108,7 @@ func (a *App) GetMediaBaseURL() string {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	_ = a.startMediaServer()
+	go a.checkForUpdate()
 	go func() {
 		if err := a.bridge.start(); err != nil {
 			runtime.EventsEmit(a.ctx, "bridge:error", map[string]any{"message": err.Error()})
@@ -106,6 +119,11 @@ func (a *App) startup(ctx context.Context) {
 		a.info.PythonPath = a.bridge.pythonPath
 		a.infoMu.Unlock()
 	}()
+}
+
+func (a *App) showWindow(options.SecondInstanceData) {
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
 }
 
 func (a *App) shutdown(_ context.Context) {
@@ -133,6 +151,9 @@ func (a *App) handleBridgeEvent(evt map[string]any) {
 	if evType == "ready" {
 		a.infoMu.Lock()
 		a.info.Ready = true
+		if version != "dev" {
+			evt["version"] = version // the engine only knows the version it was written for
+		}
 		if v, ok := evt["version"].(string); ok {
 			a.info.Version = v
 		}
@@ -141,6 +162,9 @@ func (a *App) handleBridgeEvent(evt map[string]any) {
 		}
 		if ff, ok := evt["ffmpeg"].(bool); ok {
 			a.info.FFmpeg = ff
+		}
+		if optional, ok := evt["optional"].(map[string]any); ok {
+			a.info.Optional = optional
 		}
 		a.infoMu.Unlock()
 	} else if evType == "analyzed" {
@@ -355,6 +379,11 @@ func (a *App) Invoke(cmd string, payload map[string]any) (map[string]any, error)
 }
 
 func (a *App) DefaultOutputDir() string {
+	if a.installed {
+		if videos := videosFolder(); videos != "" {
+			return filepath.Join(videos, "Semente")
+		}
+	}
 	a.infoMu.RLock()
 	root := a.info.ProjectRoot
 	a.infoMu.RUnlock()

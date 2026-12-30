@@ -1,0 +1,16 @@
+# What the installed app needs. Whisper runs on faster-whisper; MoviePy, openai-whisper and
+# Tkinter stay out. yt-dlp is not here: every build ships its latest version (see build.py).
+#
+# After editing, update the lock file:
+#   uv pip compile installer/requirements.in -o installer/requirements.txt \
+#     --python-version 3.12 --python-platform x86_64-pc-windows-msvc --generate-hashes --no-header
+faster-whisper
+google-genai
+httpx
+msvc-runtime
+numpy
+openai
+opencv-python-headless<5
+pillow
+python-dotenv
+requests

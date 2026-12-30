@@ -14,6 +14,8 @@ export function GetAppInfo():Promise<main.AppInfo>;
 
 export function GetMediaBaseURL():Promise<string>;
 
+export function GetUpdate():Promise<main.UpdateInfo>;
+
 export function Invoke(arg1:string,arg2:Record<string, any>):Promise<Record<string, any>>;
 
 export function OpenFolder(arg1:string):Promise<void>;
@@ -25,5 +27,7 @@ export function PickFontFile():Promise<string>;
 export function PickVideoFile():Promise<string>;
 
 export function Render(arg1:Record<string, any>):Promise<void>;
+
+export function RestartToUpdate():Promise<void>;
 
 export function UpdateTranscript(arg1:Array<main.TranscriptEdit>):Promise<void>;

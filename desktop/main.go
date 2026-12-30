@@ -15,6 +15,10 @@ var assets embed.FS
 
 func main() {
 	app := NewApp()
+	instance := "semente-82015bbe"
+	if !app.installed {
+		instance += "-dev" // the project folder can be used while the installed copy is open
+	}
 
 	err := wails.Run(&options.App{
 		Title:           "Semente",
@@ -29,8 +33,13 @@ func main() {
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 12, G: 12, B: 14, A: 1},
-		OnStartup:        app.startup,
-		OnShutdown:       app.shutdown,
+		// Two copies would write to the same projects, and an update needs the files free.
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               instance,
+			OnSecondInstanceLaunch: app.showWindow,
+		},
+		OnStartup:  app.startup,
+		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,
 		},

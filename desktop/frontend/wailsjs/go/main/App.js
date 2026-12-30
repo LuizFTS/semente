@@ -26,6 +26,10 @@ export function GetMediaBaseURL() {
   return window['go']['main']['App']['GetMediaBaseURL']();
 }
 
+export function GetUpdate() {
+  return window['go']['main']['App']['GetUpdate']();
+}
+
 export function Invoke(arg1, arg2) {
   return window['go']['main']['App']['Invoke'](arg1, arg2);
 }
@@ -48,6 +52,10 @@ export function PickVideoFile() {
 
 export function Render(arg1) {
   return window['go']['main']['App']['Render'](arg1);
+}
+
+export function RestartToUpdate() {
+  return window['go']['main']['App']['RestartToUpdate']();
 }
 
 export function UpdateTranscript(arg1) {

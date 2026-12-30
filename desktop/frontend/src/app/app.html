@@ -5,6 +5,25 @@
     [busy]="bridge.busy()"
     [encoder]="bridge.encoder()" />
 
+  @if (bridge.update(); as update) {
+    <div class="update-bar" role="status">
+      <app-icon name="refresh" [size]="15" />
+      <span class="update-text">
+        A versão <strong class="tabular">{{ update.version }}</strong> está pronta. Reinicie para atualizar. Seu
+        trabalho fica salvo.
+      </span>
+      <button class="link" (click)="bridge.openUrl(update.notes)">O que mudou</button>
+      <button class="btn btn-ghost btn-sm" [disabled]="bridge.updating()" (click)="bridge.update.set(null)">Depois</button>
+      <button
+        class="btn btn-cta btn-sm"
+        [disabled]="bridge.busy() || bridge.updating()"
+        [title]="bridge.busy() ? 'Espere a tarefa em andamento terminar' : ''"
+        (click)="bridge.restartToUpdate()">
+        {{ bridge.updating() ? 'Reiniciando…' : 'Reiniciar e atualizar' }}
+      </button>
+    </div>
+  }
+
   <div class="studio-body" [class.compact]="compact()">
     <aside class="sidebar">
       <div>
@@ -35,7 +54,7 @@
         </div>
         <div class="meta-row">
           <span>Versão</span>
-          <span class="meta-val tabular">v{{ bridge.version() }}</span>
+          <span class="meta-val tabular">{{ bridge.version() ? 'v' + bridge.version() : '—' }}</span>
         </div>
       </div>
     </aside>

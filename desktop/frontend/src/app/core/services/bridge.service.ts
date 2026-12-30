@@ -27,6 +27,11 @@ export interface AiCheck {
   base_url?: string;
 }
 
+export interface UpdateInfo {
+  version: string;
+  notes: string;
+}
+
 interface AnalyzedData {
   project?: string;
   opened?: boolean;
@@ -36,6 +41,7 @@ interface AnalyzedData {
   source?: { original?: string; path?: string; title?: string };
   segments?: Array<{ start: number; end: number; text: string }>;
   proposals?: Array<Partial<ClipItem>>;
+  others?: Array<Partial<ClipItem>>;
   plans?: Record<string, EditPlan>;
 }
 
@@ -57,11 +63,14 @@ declare global {
           OpenFolder(path: string): Promise<void>;
           GeneratePreview(start: number, end: number): Promise<string>;
           GetMediaBaseURL(): Promise<string>;
+          GetUpdate(): Promise<UpdateInfo | null>;
+          RestartToUpdate(): Promise<void>;
         };
       };
     };
     runtime?: {
       EventsOn(name: string, cb: (...data: unknown[]) => void): () => void;
+      BrowserOpenURL(url: string): void;
     };
   }
 }
@@ -71,7 +80,12 @@ export class BridgeService {
   readonly ready = signal(false);
   readonly busy = signal(false);
   readonly encoder = signal('detectando...');
-  readonly version = signal('0.3.0');
+  readonly version = signal('');
+  /** Optional engines found on this computer, by the name used in the settings. */
+  readonly optional = signal<Record<string, boolean>>({});
+  /** New version already downloaded, waiting for a restart. */
+  readonly update = signal<UpdateInfo | null>(null);
+  readonly updating = signal(false);
   readonly ffmpegAvailable = signal(true);
   readonly status = signal('Pronto');
   readonly progress = signal<ProgressEvent>({
@@ -87,6 +101,8 @@ export class BridgeService {
   private nextToastId = 1;
 
   readonly proposals = signal<ClipItem[]>([]);
+  /** Graded, but below the minimum score: not suggested, the user can still add them. */
+  readonly others = signal<ClipItem[]>([]);
   readonly transcriptSegments = signal<TranscriptSegment[]>([]);
   readonly transcriptFile = signal('');
   readonly videoDuration = signal(0);
@@ -135,6 +151,7 @@ export class BridgeService {
             this.loadInitialData();
           });
         }),
+        rt.EventsOn('update:ready', (raw) => this.zone.run(() => this.update.set(raw as UpdateInfo))),
         rt.EventsOn('bridge:status', (raw) => {
           const evt = (raw || {}) as { message?: string };
           this.zone.run(() => {
@@ -218,6 +235,8 @@ export class BridgeService {
     }
 
     this.loadInitialData();
+    // The download may have finished before this page was listening.
+    void this.api?.GetUpdate().then((found) => found && this.update.set(found));
   }
 
   private async loadInitialData(): Promise<void> {
@@ -229,6 +248,7 @@ export class BridgeService {
         if (info.encoder) this.encoder.set(info.encoder);
         if (info.version) this.version.set(info.version);
         this.ffmpegAvailable.set(info.ffmpeg);
+        this.optional.set(info.optional ?? {});
       }
       const defOut = await this.api.DefaultOutputDir();
       if (defOut && !this.outputDir()) this.outputDir.set(defOut);
@@ -357,12 +377,15 @@ export class BridgeService {
     this.plans.set(d.plans || {});
     const clips = (d.proposals || []).map(toClipItem);
     this.proposals.set(clips);
+    this.others.set((d.others || []).map(toClipItem));
     this.saveState.set('saved');
     this.projectOpened.update((v) => v + 1);
     if (!d.opened) {
       const msg = clips.length
         ? `${clips.length} corte(s) pronto(s) para revisão.`
-        : 'Transcrição concluída. Adicione um trecho manual em Propostas.';
+        : this.others().length
+          ? 'Nenhum trecho chegou à nota mínima. Veja os avaliados em Propostas.'
+          : 'Transcrição concluída. Adicione um trecho manual em Propostas.';
       this.success.set(msg);
       this.pushToast('ok', msg);
     }
@@ -373,6 +396,15 @@ export class BridgeService {
   updateClips(change: (list: ClipItem[]) => ClipItem[]): void {
     this.proposals.update(change);
     this.scheduleSave();
+  }
+
+  /** Suggest a clip that was left out by its score. */
+  promote(id: string): void {
+    const clip = this.others().find((c) => c.id === id);
+    if (!clip) return;
+    this.others.update((list) => list.filter((c) => c.id !== id));
+    // Chosen by hand: a new analysis must keep it.
+    this.updateClips((list) => [...list, { ...clip, selected: true, edited: true }]);
   }
 
   setPlan(id: string, plan: EditPlan): void {
@@ -394,6 +426,21 @@ export class BridgeService {
     this.workTimer = setTimeout(() => void this.flushWork(), 600);
   }
 
+  async restartToUpdate(): Promise<void> {
+    this.updating.set(true);
+    try {
+      await this.flushWork();
+      await this.api?.RestartToUpdate();
+    } catch (err) {
+      this.updating.set(false);
+      this.pushToast('err', String((err as Error)?.message ?? err));
+    }
+  }
+
+  openUrl(url: string): void {
+    window.runtime?.BrowserOpenURL(url);
+  }
+
   async flushWork(): Promise<void> {
     clearTimeout(this.workTimer);
     const project = this.projectId();
@@ -402,7 +449,7 @@ export class BridgeService {
     this.changedPlans.clear();
     const plans = Object.fromEntries(ids.map((id) => [id, this.plans()[id] ?? null]));
     try {
-      await this.invoke('save_work', { project, clips: this.proposals(), plans });
+      await this.invoke('save_work', { project, clips: this.proposals(), others: this.others(), plans });
       if (!this.changedPlans.size) this.saveState.set('saved');
     } catch (err) {
       ids.forEach((id) => this.changedPlans.add(id));

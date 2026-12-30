@@ -1,0 +1,73 @@
+name: Release
+
+# Every commit on main becomes a new version: test, build the installers and publish them.
+# Installed copies find it the next time they open and offer to restart.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  # Same thing on demand, e.g. to ship a newer yt-dlp when YouTube changes something.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release # one at a time, so versions are published in order
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Build and publish
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # create the release
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - uses: actions/cache@v6
+        with:
+          path: |
+            dist/cache
+            dist/runtime
+          key: runtime-${{ hashFiles('installer/runtime.json', 'installer/requirements.txt', 'installer/build.py') }}
+      - name: Install Wails
+        working-directory: desktop
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+      - name: Choose the version
+        id: version
+        # Major and minor come from engine/__init__.py; the last number grows with every run.
+        run: |
+          $base = python -c "import re, pathlib; print(re.search(r'\d+\.\d+', pathlib.Path('engine/__init__.py').read_text()).group())"
+          "number=$base.${{ github.run_number }}" >> $env:GITHUB_OUTPUT
+      - name: Build the installers
+        run: python installer/build.py --version ${{ steps.version.outputs.number }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.number }}
+        # Assets go to a draft that is only published when complete: "latest" never points to half a release.
+        run: |
+          $notes = "Para instalar, baixe **Semente-Instalador-$env:VERSION.exe**. Quem já tem o app recebe a atualização ao abri-lo."
+          $files = Get-ChildItem dist/release | ForEach-Object FullName
+          gh release create "v$env:VERSION" $files --draft --target $env:GITHUB_SHA --title "Semente $env:VERSION" --notes $notes --generate-notes
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release edit "v$env:VERSION" --draft=false --latest

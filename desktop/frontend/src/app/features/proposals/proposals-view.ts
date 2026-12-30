@@ -1,12 +1,11 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, OnInit, Output, computed, effect, signal, untracked } from '@angular/core';
-import { ClipItem } from '../../core/models/studio.models';
+import { CRITERIA, ClipItem } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { formatTime, parseTime } from '../../core/utils/time';
 import { IconComponent } from '../../shared/components/icon';
 import { EditorService } from '../editor/editor.service';
 import { parseTags } from '../editor/inspector';
-import { StepperComponent } from '../../shared/components/stepper';
 import { TimeInputComponent } from '../../shared/components/time-input';
 import { ClipCardComponent } from './clip-card';
 import { ClipPreviewComponent } from './clip-preview';
@@ -17,7 +16,6 @@ import { ClipPreviewComponent } from './clip-preview';
   imports: [
     CommonModule,
     IconComponent,
-    StepperComponent,
     TimeInputComponent,
     ClipCardComponent,
     ClipPreviewComponent,
@@ -60,8 +58,13 @@ import { ClipPreviewComponent } from './clip-preview';
           <div class="empty-icon-wrap">
             <app-icon name="scissors" [size]="20" />
           </div>
-          <div style="color: var(--text); font-weight: 500">Nenhum trecho listado</div>
-          <div class="field-hint">Analise um vídeo em Origem ou adicione um corte manual acima.</div>
+          @if (bridge.others().length) {
+            <div style="color: var(--text); font-weight: 500">Nenhum trecho chegou à nota mínima</div>
+            <div class="field-hint">Os trechos avaliados estão abaixo. Adicione os que quiser aproveitar.</div>
+          } @else {
+            <div style="color: var(--text); font-weight: 500">Nenhum trecho listado</div>
+            <div class="field-hint">Analise um vídeo em Origem ou adicione um corte manual acima.</div>
+          }
         </div>
       } @else {
         <div class="proposals-layout">
@@ -98,7 +101,7 @@ import { ClipPreviewComponent } from './clip-preview';
                 <label class="field-label">Título</label>
                 <input type="text" [value]="clip.title" (change)="edit({ title: value($event) })" />
               </div>
-              <div class="grid-3">
+              <div class="grid-2">
                 <div class="field">
                   <label class="field-label">Início</label>
                   <app-time-input
@@ -117,16 +120,19 @@ import { ClipPreviewComponent } from './clip-preview';
                     (focusout)="applyTimes()"
                     (keydown.enter)="applyTimes()" />
                 </div>
-                <div class="field">
-                  <label class="field-label">Nota</label>
-                  <app-stepper
-                    [min]="0"
-                    [max]="10"
-                    [step]="1"
-                    [value]="clip.score"
-                    (valueChange)="edit({ score: $event })" />
-                </div>
               </div>
+              @if (grades().length) {
+                <div class="field">
+                  <label class="field-label">Nota {{ clip.score }} por critério</label>
+                  @for (g of grades(); track g.key) {
+                    <div class="grade-row" [title]="g.help">
+                      <span>{{ g.label }}</span>
+                      <span class="grade-bar"><span [style.width.%]="g.value * 10"></span></span>
+                      <span class="tabular">{{ g.value }}</span>
+                    </div>
+                  }
+                </div>
+              }
               <div class="field">
                 <label class="field-label">Motivo</label>
                 <textarea rows="2" [value]="clip.reason" (change)="edit({ reason: value($event) })"></textarea>
@@ -149,6 +155,28 @@ import { ClipPreviewComponent } from './clip-preview';
           }
         </div>
       }
+
+      @if (bridge.others().length) {
+        <section style="margin-top: 22px">
+          <button class="btn btn-ghost btn-sm" [attr.aria-expanded]="showOthers()" (click)="toggled.set(!showOthers())">
+            <app-icon [name]="showOthers() ? 'chevron-up' : 'chevron-down'" [size]="13" />
+            Outros trechos avaliados ({{ bridge.others().length }})
+          </button>
+          @if (showOthers()) {
+            <div style="margin-top: 10px">
+              @for (clip of bridge.others(); track clip.id) {
+                <app-clip-card
+                  [clip]="clip"
+                  [other]="true"
+                  [totalDuration]="bridge.videoDuration()"
+                  [startLabel]="fmt(clip.start)"
+                  [endLabel]="fmt(clip.end)"
+                  (toggleSelected)="promote(clip.id)" />
+              }
+            </div>
+          }
+        </section>
+      }
     </div>
   `,
 })
@@ -158,6 +186,13 @@ export class ProposalsViewComponent implements OnInit {
   readonly start = signal('');
   readonly end = signal('');
   readonly tags = parseTags;
+  readonly toggled = signal<boolean | null>(null);
+  /** Open from the start only when there is nothing else to see. */
+  readonly showOthers = computed(() => this.toggled() ?? this.bridge.proposals().length === 0);
+  readonly grades = computed(() => {
+    const criteria = this.editor.clip()?.criteria ?? {};
+    return CRITERIA.filter((c) => c.key in criteria).map((c) => ({ ...c, value: criteria[c.key] }));
+  });
   readonly selected = computed(() =>
     this.bridge
       .proposals()
@@ -194,6 +229,12 @@ export class ProposalsViewComponent implements OnInit {
 
   edit(patch: Partial<ClipItem>): void {
     this.editor.updateClip(this.editor.clipId()!, { ...patch, edited: true });
+  }
+
+  promote(id: string): void {
+    this.toggled.set(this.showOthers()); // keep the list open while adding
+    this.bridge.promote(id);
+    this.editor.open(id);
   }
 
   toggleAll(selected: boolean): void {

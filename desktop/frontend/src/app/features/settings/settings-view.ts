@@ -31,9 +31,9 @@ import { ToggleComponent } from '../../shared/components/toggle';
           <h1 class="page-title">Configurações</h1>
           <p class="page-subtitle">Valem para todos os cortes e são salvas automaticamente.</p>
         </div>
-        <button class="btn" title="Descarta o que foi alterado aqui e volta aos valores do arquivo .env" (click)="bridge.resetSettings()">
+        <button class="btn" title="Descarta o que foi alterado aqui. Os valores do arquivo .env, se houver, continuam valendo" (click)="bridge.resetSettings()">
           <app-icon name="refresh" [size]="14" />
-          Restaurar do .env
+          Restaurar padrões
         </button>
       </div>
 
@@ -176,7 +176,9 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 <label class="field-label">Engine</label>
                 <select [ngModel]="bridge.settings().whisper_engine" (ngModelChange)="bridge.set({ whisper_engine: $event })">
                   <option value="faster-whisper">faster-whisper</option>
-                  <option value="openai-whisper">openai-whisper</option>
+                  @if (bridge.optional()['openai-whisper'] || bridge.settings().whisper_engine === 'openai-whisper') {
+                    <option value="openai-whisper">openai-whisper</option>
+                  }
                 </select>
               </div>
               <div class="field">
@@ -222,7 +224,9 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 <label class="field-label">Motor</label>
                 <select [ngModel]="bridge.settings().render_engine" (ngModelChange)="bridge.set({ render_engine: $event })">
                   <option value="ffmpeg">FFmpeg + libass</option>
-                  <option value="moviepy">MoviePy (fallback)</option>
+                  @if (bridge.optional()['moviepy'] || bridge.settings().render_engine === 'moviepy') {
+                    <option value="moviepy">MoviePy (fallback)</option>
+                  }
                 </select>
               </div>
               <div class="field">

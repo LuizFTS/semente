@@ -38,12 +38,14 @@ func newPythonBridge(onEvent func(map[string]any), previewDir string) *pythonBri
 }
 
 func findProjectRoot() (string, error) {
+	// The executable's own folder first: an installed copy opened from inside the project
+	// folder must still use its own engine.
 	candidates := []string{}
-	if wd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, wd)
-	}
 	if exe, err := os.Executable(); err == nil {
 		candidates = append(candidates, filepath.Dir(exe))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, wd)
 	}
 	for _, start := range candidates {
 		dir := start
@@ -62,7 +64,28 @@ func findProjectRoot() (string, error) {
 	return "", errors.New("não foi possível localizar engine/interfaces/bridge.py na árvore de diretórios")
 }
 
+// bundledPython is the Python that the installer puts next to the app ("" when running from the
+// project folder).
+func bundledPython(root string) string {
+	py := filepath.Join(root, "runtime", "python", "python.exe")
+	if st, err := os.Stat(py); err != nil || st.IsDir() {
+		return ""
+	}
+	return py
+}
+
+// useBundledPrograms makes FFmpeg and Deno from the installer visible to the app and the engine.
+func useBundledPrograms(root string) {
+	bin := filepath.Join(root, "runtime", "bin")
+	if st, err := os.Stat(bin); err == nil && st.IsDir() {
+		_ = os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+}
+
 func findPython(projectRoot string) string {
+	if py := bundledPython(projectRoot); py != "" {
+		return py
+	}
 	if runtime.GOOS == "windows" {
 		venv := filepath.Join(projectRoot, ".venv", "Scripts", "python.exe")
 		if _, err := os.Stat(venv); err == nil {
@@ -96,9 +119,10 @@ func (b *pythonBridge) start() error {
 	}
 	py := findPython(root)
 
-	cmd := exec.Command(py, "-u", "-m", "engine.interfaces.bridge")
+	// UTF-8 as an option because the bundled Python ignores PYTHON* variables.
+	cmd := exec.Command(py, "-X", "utf8", "-u", "-m", "engine.interfaces.bridge")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
+	cmd.Env = os.Environ()
 	if b.previewDir != "" {
 		cmd.Env = append(cmd.Env, "SEMENTE_PREVIEW_DIR="+b.previewDir)
 	}

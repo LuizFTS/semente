@@ -1,15 +1,14 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call: # release.yml runs it for every commit on main
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Windows because it is the platform the desktop app targets.
@@ -29,7 +28,7 @@ jobs:
         run: choco install ffmpeg --no-progress -y
       - name: Install the engine
         run: pip install -e ".[dev,smartcrop]"
-      - run: ruff check engine tests
+      - run: ruff check engine tests installer
       - run: pytest
 
   desktop:

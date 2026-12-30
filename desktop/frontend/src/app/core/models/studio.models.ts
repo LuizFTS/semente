@@ -41,7 +41,8 @@ export interface Settings {
   language: string | null;
   cache_dir: string;
   use_cache: boolean;
-  count: number;
+  /** Only clips graded at least this (0 to 10) are suggested. */
+  min_score: number;
   min_seconds: number;
   max_seconds: number;
   width: number;
@@ -75,6 +76,8 @@ export interface ClipItem {
   title: string;
   reason: string;
   score: number;
+  /** Grade from 0 to 10 for each criterion; empty for manual clips. */
+  criteria: Record<string, number>;
   description: string;
   hashtags: string[];
 }
@@ -107,6 +110,7 @@ export interface AppInfo {
   encoder: string;
   ffmpeg: boolean;
   ready: boolean;
+  optional?: Record<string, boolean>;
 }
 
 export function defaultSettings(): Settings {
@@ -126,7 +130,7 @@ export function defaultSettings(): Settings {
     language: 'pt',
     cache_dir: '',
     use_cache: true,
-    count: 1,
+    min_score: 8.5,
     min_seconds: 30,
     max_seconds: 60,
     width: 1080,
@@ -170,6 +174,14 @@ export function defaultSettings(): Settings {
   };
 }
 
+export const CRITERIA: { key: string; label: string; help: string }[] = [
+  { key: 'hook', label: 'Gancho', help: 'O começo prende a atenção' },
+  { key: 'complete', label: 'Sentido completo', help: 'Tem começo, meio e fim sem depender do resto' },
+  { key: 'message', label: 'Mensagem', help: 'Transmite uma verdade bíblica clara e fiel' },
+  { key: 'impact', label: 'Impacto', help: 'Toca, confronta, consola ou ajuda quem ouve' },
+  { key: 'clarity', label: 'Clareza', help: 'A fala é direta, sem rodeios' },
+];
+
 export function newId(): string {
   return crypto.randomUUID().replace(/-/g, '').slice(0, 10);
 }
@@ -186,6 +198,7 @@ export function toClipItem(c: Partial<ClipItem>): ClipItem {
     title: String(c.title || ''),
     reason: String(c.reason || ''),
     score: Number(c.score || 0),
+    criteria: c.criteria || {},
     description: String(c.description || ''),
     hashtags: Array.isArray(c.hashtags) ? c.hashtags.map(String) : [],
   };
