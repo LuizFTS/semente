@@ -104,6 +104,21 @@ import { Component, Input } from '@angular/core';
         @case ('chevron-up') {
           <path d="m18 15-6-6-6 6" />
         }
+        @case ('undo') {
+          <path d="M9 14 4 9l5-5" />
+          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+        }
+        @case ('redo') {
+          <path d="m15 14 5-5-5-5" />
+          <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+        }
+        @case ('clapper') {
+          <path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8zM4 11l-.9-2.9a1.5 1.5 0 0 1 1-1.9l13.4-4a1.5 1.5 0 0 1 1.9 1l.6 1.9zM7.5 5.2l3.4 3.6M13 3.6 16.4 7" />
+        }
+        @case ('frame') {
+          <rect x="6" y="3" width="12" height="18" rx="2" />
+          <path d="M6 17h12M15 8v6" />
+        }
         @case ('cpu') {
           <rect x="5" y="5" width="14" height="14" rx="2" />
           <path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4" />

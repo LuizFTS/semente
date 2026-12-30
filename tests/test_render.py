@@ -49,7 +49,7 @@ def test_render_clip(tmp_path):
             ],
         }
     ]
-    settings = Settings(width=270, height=480, crop="center")
+    settings = Settings(width=270, height=480, crop="center", snap_words=False)
     source = VideoFileClip(str(src))
     try:
         out = render_clip(

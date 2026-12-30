@@ -1,5 +1,5 @@
-from engine.core.config import Settings
 from engine.ai.llm import chunk_segments, find_clips, format_transcript
+from engine.core.config import Settings
 
 
 def segments(n, length=10, text="palabra " * 10):

@@ -1,7 +1,7 @@
 import pytest
 
-from engine.render.captions import approximate_words, build_captions
 from engine.media.srt import parse_srt
+from engine.render.captions import approximate_words, build_captions
 
 SRT = (
     "1\r\n00:00:00,000 --> 00:00:03,600\r\nHola mundo\r\n\r\n"

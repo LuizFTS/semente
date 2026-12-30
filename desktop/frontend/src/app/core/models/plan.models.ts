@@ -1,0 +1,84 @@
+import type { SubtitleStyle, VideoGrade } from './studio.models';
+
+/** Every time in a plan is in seconds of the source video. */
+export interface Cut {
+  start: number;
+  end: number;
+}
+
+export interface Keyframe {
+  t: number;
+  /** Center of the crop window, as a fraction of the source frame. */
+  x: number;
+  y: number;
+  origin: 'auto' | 'manual';
+}
+
+export interface Framing {
+  mode: 'follow' | 'fixed';
+  x: number;
+  y: number;
+  zoom: number;
+  /** null = follow the global setting. */
+  dynamic_zoom: boolean | null;
+  keyframes: Keyframe[];
+}
+
+export interface CaptionWord {
+  t0: number;
+  t1: number;
+  text: string;
+}
+
+export interface CaptionBlock {
+  id: string;
+  words: CaptionWord[];
+  hidden: boolean;
+}
+
+export interface PlanWarning {
+  type: string;
+  start: number;
+  end: number;
+  message: string;
+}
+
+export interface EditPlan {
+  version: number;
+  clip_id: string;
+  cuts: Cut[];
+  framing: Framing;
+  captions: CaptionBlock[];
+  captions_on: boolean;
+  captions_max_words: number;
+  captions_edited: boolean;
+  /** null = follow the global style. */
+  style: SubtitleStyle | null;
+  grade: VideoGrade | null;
+  volume_db: number;
+  normalize_audio: boolean;
+  warnings: PlanWarning[];
+  auto_start: number;
+  auto_end: number;
+  edited: boolean;
+}
+
+export interface VideoInfo {
+  width: number;
+  height: number;
+  duration: number;
+  fps: number;
+  has_audio: boolean;
+}
+
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  original: string;
+  duration: number;
+  updated: number;
+  clips: number;
+  rendered: number;
+  available: boolean;
+  size: number;
+}

@@ -1,14 +1,43 @@
 import { Injectable, NgZone, signal } from '@angular/core';
 import { ToastItem } from '../../shared/components/toast';
+import { EditPlan, ProjectSummary, VideoInfo } from '../models/plan.models';
 import {
   AppInfo,
   ClipItem,
   LogEntry,
   ProgressEvent,
   Settings,
+  SubtitleStyle,
   TranscriptSegment,
+  VideoGrade,
   defaultSettings,
+  toClipItem,
 } from '../models/studio.models';
+
+export interface RenderItem {
+  clip: ClipItem;
+  plan: EditPlan | null;
+}
+
+export interface AiCheck {
+  ok: boolean;
+  message: string;
+  models: string[];
+  seconds: number;
+  base_url?: string;
+}
+
+interface AnalyzedData {
+  project?: string;
+  opened?: boolean;
+  duration?: number;
+  video?: VideoInfo;
+  transcript_file?: string;
+  source?: { original?: string; path?: string; title?: string };
+  segments?: Array<{ start: number; end: number; text: string }>;
+  proposals?: Array<Partial<ClipItem>>;
+  plans?: Record<string, EditPlan>;
+}
 
 declare global {
   interface Window {
@@ -16,14 +45,14 @@ declare global {
       main?: {
         App?: {
           GetAppInfo(): Promise<AppInfo>;
-          GetSettings(): Promise<Settings>;
-          DefaultOutputPath(): Promise<string>;
+          Invoke(cmd: string, payload: Record<string, unknown>): Promise<Record<string, unknown>>;
+          DefaultOutputDir(): Promise<string>;
           Analyze(req: unknown): Promise<void>;
           Render(req: unknown): Promise<void>;
           UpdateTranscript(edits: Array<{ index: number; text: string }>): Promise<void>;
           Cancel(): Promise<void>;
           PickVideoFile(): Promise<string>;
-          PickSaveFile(defaultName: string): Promise<string>;
+          PickFolder(current: string): Promise<string>;
           PickFontFile(): Promise<string>;
           OpenFolder(path: string): Promise<void>;
           GeneratePreview(start: number, end: number): Promise<string>;
@@ -42,7 +71,7 @@ export class BridgeService {
   readonly ready = signal(false);
   readonly busy = signal(false);
   readonly encoder = signal('detectando...');
-  readonly version = signal('0.2.0');
+  readonly version = signal('0.3.0');
   readonly ffmpegAvailable = signal(true);
   readonly status = signal('Pronto');
   readonly progress = signal<ProgressEvent>({
@@ -58,17 +87,28 @@ export class BridgeService {
   private nextToastId = 1;
 
   readonly proposals = signal<ClipItem[]>([]);
-  readonly transcriptLines = signal<string[]>([]);
   readonly transcriptSegments = signal<TranscriptSegment[]>([]);
   readonly transcriptFile = signal('');
   readonly videoDuration = signal(0);
   readonly settings = signal<Settings>(defaultSettings());
-  readonly defaultOutput = signal('output/short_con_subs.mp4');
+  readonly outputDir = signal('');
+  readonly projectId = signal('');
+  readonly projectTitle = signal('');
+  readonly projects = signal<ProjectSummary[]>([]);
+  readonly video = signal<VideoInfo | null>(null);
+  readonly plans = signal<Record<string, EditPlan>>({});
+  /** Bumped when a project is ready, so the app can show it. */
+  readonly projectOpened = signal(0);
+  readonly saveState = signal<'saved' | 'saving' | 'error'>('saved');
   readonly analyzedSource = signal('');
   readonly sourcePath = signal('');
   readonly sourceVersion = signal(0);
   readonly mediaBaseUrl = signal('');
 
+  private settingsLoaded = false;
+  private settingsTimer?: ReturnType<typeof setTimeout>;
+  private workTimer?: ReturnType<typeof setTimeout>;
+  private readonly changedPlans = new Set<string>();
   private unsubs: Array<() => void> = [];
   private listenersReady = false;
 
@@ -120,59 +160,28 @@ export class BridgeService {
             }
           });
         }),
+        rt.EventsOn('bridge:notice', (raw) => {
+          const evt = (raw || {}) as { message?: string };
+          this.zone.run(() => this.pushToast('err', evt.message || ''));
+        }),
         rt.EventsOn('bridge:analyzed', (raw) => {
-          const evt = (raw || {}) as {
-            data?: {
-              duration?: number;
-              transcript_file?: string;
-              formatted_transcript?: string;
-              source?: { original?: string; path?: string };
-              proposals?: Array<Partial<ClipItem>>;
-            };
-          };
+          const evt = (raw || {}) as { data?: AnalyzedData };
           this.zone.run(() => {
-            const d = evt.data;
-            if (!d) return;
-            this.videoDuration.set(Number(d.duration || 0));
-            this.transcriptFile.set(d.transcript_file || '');
-            this.analyzedSource.set(d.source?.original || '');
-            this.sourcePath.set(d.source?.path || '');
-            this.sourceVersion.update((v) => v + 1);
-            const text = d.formatted_transcript || '';
-            this.transcriptLines.set(text ? text.split('\n') : []);
-            const rawSegs = (d as { segments?: Array<{ start: number; end: number; text: string }> }).segments || [];
-            this.transcriptSegments.set(
-              rawSegs.map((seg, index) => ({
-                index,
-                start: Number(seg.start || 0),
-                end: Number(seg.end || 0),
-                text: String(seg.text || ''),
-                originalText: String(seg.text || ''),
-              }))
-            );
-            const clips: ClipItem[] = (d.proposals || []).map((c) => ({
-              selected: true,
-              start: Number(c.start || 0),
-              end: Number(c.end || 0),
-              title: String(c.title || ''),
-              reason: String(c.reason || ''),
-              score: Number(c.score || 0),
-              description: String(c.description || ''),
-              hashtags: Array.isArray(c.hashtags) ? c.hashtags.map(String) : [],
-            }));
-            this.proposals.set(clips);
-            const msg =
-              clips.length > 0
-                ? `${clips.length} trecho(s) pronto(s) para revisão.`
-                : 'Transcrição concluída. Adicione um trecho manual em Propostas.';
-            this.success.set(msg);
-            this.pushToast('ok', msg);
+            if (evt.data) this.showProject(evt.data);
+          });
+        }),
+        rt.EventsOn('bridge:clip_rendered', (raw) => {
+          const evt = (raw || {}) as { data?: { id?: string; path?: string } };
+          this.zone.run(() => {
+            const { id, path } = evt.data || {};
+            this.proposals.update((list) => list.map((c) => (c.id === id ? { ...c, rendered: path || '' } : c)));
           });
         }),
         rt.EventsOn('bridge:transcript_updated', (raw) => {
-          const evt = (raw || {}) as { data?: { count?: number } };
+          const evt = (raw || {}) as { data?: { count?: number; plans?: Record<string, EditPlan> } };
           this.zone.run(() => {
             const count = Number(evt.data?.count || 0);
+            if (evt.data?.plans) this.plans.update((p) => ({ ...p, ...evt.data!.plans }));
             this.transcriptSegments.update((list) =>
               list.map((s) => ({ ...s, originalText: s.text }))
             );
@@ -183,9 +192,10 @@ export class BridgeService {
           const evt = (raw || {}) as { data?: { paths?: string[] } };
           this.zone.run(() => {
             const paths = evt.data?.paths || [];
-            const msg = `Renderização concluída: ${paths.length} vídeo(s) salvo(s).`;
+            const msg = `Pronto: ${paths.length} vídeo(s) salvo(s).`;
             this.success.set(msg);
             this.pushToast('ok', msg);
+            this.appendLog(paths.join('\n'));
           });
         }),
         rt.EventsOn('bridge:error', (raw) => {
@@ -220,17 +230,19 @@ export class BridgeService {
         if (info.version) this.version.set(info.version);
         this.ffmpegAvailable.set(info.ffmpeg);
       }
-      const defOut = await this.api.DefaultOutputPath();
-      if (defOut) this.defaultOutput.set(defOut);
+      const defOut = await this.api.DefaultOutputDir();
+      if (defOut && !this.outputDir()) this.outputDir.set(defOut);
       if (this.api.GetMediaBaseURL) {
         const base = await this.api.GetMediaBaseURL();
         if (base) this.mediaBaseUrl.set(base);
       }
-      if (this.ready()) {
-        const loaded = await this.api.GetSettings();
-        if (loaded && loaded.backend) {
+      if (this.ready() && !this.settingsLoaded) {
+        const loaded = await this.invoke<Partial<Settings>>('get_settings');
+        if (loaded.backend) {
           this.settings.set(this.mergeSettings(loaded));
+          this.settingsLoaded = true;
         }
+        await this.loadProjects();
       }
     } catch {
       // Wait for bridge:ready event
@@ -247,67 +259,189 @@ export class BridgeService {
     };
   }
 
-  async reloadSettings(): Promise<void> {
-    if (!this.api) return;
+  // --- Requests ------------------------------------------------------------------------------
+
+  /** Quick request to the engine. Rejects with a readable message. */
+  async invoke<T>(cmd: string, payload: Record<string, unknown> = {}): Promise<T> {
+    if (!this.api) throw new Error('O engine não está disponível.');
     try {
-      const loaded = await this.api.GetSettings();
-      this.settings.set(this.mergeSettings(loaded));
-      this.appendLog('Configurações recarregadas do .env.', 'info');
+      return (await this.api.Invoke(cmd, payload)) as T;
     } catch (err) {
-      this.error.set(String(err));
+      throw new Error(typeof err === 'string' ? err : ((err as Error)?.message ?? String(err)));
     }
   }
+
+  // --- Settings ------------------------------------------------------------------------------
+
+  /** Change global settings; saved automatically. */
+  set(patch: Partial<Settings>): void {
+    this.settings.update((s) => ({ ...s, ...patch }));
+    if (!this.settingsLoaded) return;
+    clearTimeout(this.settingsTimer);
+    this.settingsTimer = setTimeout(() => {
+      this.invoke('save_settings', { settings: this.settings() }).catch((err) =>
+        this.pushToast('err', `As configurações não foram salvas: ${err.message}`)
+      );
+    }, 500);
+  }
+
+  setSubtitles(patch: Partial<SubtitleStyle>): void {
+    this.set({ subtitles: { ...this.settings().subtitles, ...patch } });
+  }
+
+  setGrade(patch: Partial<VideoGrade>): void {
+    this.set({ grade: { ...this.settings().grade, ...patch } });
+  }
+
+  async resetSettings(): Promise<void> {
+    try {
+      clearTimeout(this.settingsTimer);
+      this.settings.set(this.mergeSettings(await this.invoke<Partial<Settings>>('reset_settings')));
+      this.pushToast('ok', 'Configurações restauradas a partir do .env.');
+    } catch (err) {
+      this.pushToast('err', (err as Error).message);
+    }
+  }
+
+  testAi(): Promise<AiCheck> {
+    return this.invoke<AiCheck>('test_ai', { settings: this.settings() });
+  }
+
+  // --- Projects ------------------------------------------------------------------------------
+
+  async loadProjects(): Promise<void> {
+    try {
+      this.projects.set((await this.invoke<{ projects: ProjectSummary[] }>('list_projects')).projects);
+    } catch (err) {
+      this.appendLog((err as Error).message, 'warn');
+    }
+  }
+
+  async openProject(id: string): Promise<void> {
+    try {
+      await this.flushWork();
+      await this.invoke('open_project', { project: id });
+    } catch (err) {
+      this.pushToast('err', (err as Error).message);
+    }
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    try {
+      this.projects.set((await this.invoke<{ projects: ProjectSummary[] }>('delete_project', { project: id })).projects);
+    } catch (err) {
+      this.pushToast('err', (err as Error).message);
+    }
+  }
+
+  private showProject(d: AnalyzedData): void {
+    clearTimeout(this.workTimer);
+    this.changedPlans.clear();
+    this.projectId.set(d.project || '');
+    this.projectTitle.set(d.source?.title || '');
+    this.video.set(d.video || null);
+    this.videoDuration.set(Number(d.duration || 0));
+    this.transcriptFile.set(d.transcript_file || '');
+    this.analyzedSource.set(d.source?.original || '');
+    this.sourcePath.set(d.source?.path || '');
+    this.sourceVersion.update((v) => v + 1);
+    this.transcriptSegments.set(
+      (d.segments || []).map((seg, index) => ({
+        index,
+        start: Number(seg.start || 0),
+        end: Number(seg.end || 0),
+        text: String(seg.text || ''),
+        originalText: String(seg.text || ''),
+      }))
+    );
+    this.plans.set(d.plans || {});
+    const clips = (d.proposals || []).map(toClipItem);
+    this.proposals.set(clips);
+    this.saveState.set('saved');
+    this.projectOpened.update((v) => v + 1);
+    if (!d.opened) {
+      const msg = clips.length
+        ? `${clips.length} corte(s) pronto(s) para revisão.`
+        : 'Transcrição concluída. Adicione um trecho manual em Propostas.';
+      this.success.set(msg);
+      this.pushToast('ok', msg);
+    }
+    void this.loadProjects();
+  }
+
+  /** Change the clip list and save it. */
+  updateClips(change: (list: ClipItem[]) => ClipItem[]): void {
+    this.proposals.update(change);
+    this.scheduleSave();
+  }
+
+  setPlan(id: string, plan: EditPlan): void {
+    this.plans.update((p) => ({ ...p, [id]: plan }));
+    this.changedPlans.add(id);
+    this.scheduleSave();
+  }
+
+  dropPlan(id: string): void {
+    this.plans.update(({ [id]: _removed, ...rest }) => rest);
+    this.changedPlans.add(id);
+    this.scheduleSave();
+  }
+
+  private scheduleSave(): void {
+    if (!this.projectId()) return;
+    this.saveState.set('saving');
+    clearTimeout(this.workTimer);
+    this.workTimer = setTimeout(() => void this.flushWork(), 600);
+  }
+
+  async flushWork(): Promise<void> {
+    clearTimeout(this.workTimer);
+    const project = this.projectId();
+    if (!project || this.saveState() === 'saved') return;
+    const ids = [...this.changedPlans];
+    this.changedPlans.clear();
+    const plans = Object.fromEntries(ids.map((id) => [id, this.plans()[id] ?? null]));
+    try {
+      await this.invoke('save_work', { project, clips: this.proposals(), plans });
+      if (!this.changedPlans.size) this.saveState.set('saved');
+    } catch (err) {
+      ids.forEach((id) => this.changedPlans.add(id));
+      this.saveState.set('error');
+      this.appendLog(`Não foi possível salvar o projeto: ${(err as Error).message}`, 'error');
+    }
+  }
+
+  // --- Jobs ----------------------------------------------------------------------------------
 
   async analyze(
     source: string,
-    output: string,
     manual: { start: string; end: string } | null,
     range: { start: string; end: string } | null = null
   ): Promise<void> {
-    if (!this.api) return;
-    this.error.set(null);
-    this.success.set(null);
-    this.busy.set(true);
-    this.status.set('Iniciando análise...');
-    this.progress.set({ stage: 'download', percent: 0, detail: '', indeterminate: false });
-    try {
-      await this.api.Analyze({
-        source,
-        output,
-        settings: this.settings(),
-        manual,
-        range,
-      });
-    } catch (err) {
-      this.busy.set(false);
-      this.error.set(String(err));
-    }
+    await this.startJob('Iniciando análise...', 'download', () =>
+      this.api!.Analyze({ source, output_dir: this.outputDir(), settings: this.settings(), manual, range })
+    );
   }
 
-  async render(clips: ClipItem[], output: string): Promise<void> {
+  async render(items: RenderItem[]): Promise<void> {
+    await this.flushWork();
+    await this.startJob('Preparando renderização...', 'render', () =>
+      this.api!.Render({ items, output_dir: this.outputDir(), settings: this.settings() })
+    );
+  }
+
+  private async startJob(status: string, stage: string, run: () => Promise<void>): Promise<void> {
     if (!this.api) return;
     this.error.set(null);
     this.success.set(null);
     this.busy.set(true);
-    this.status.set('Preparando renderização...');
-    this.progress.set({ stage: 'render', percent: 0, detail: '', indeterminate: false });
+    this.status.set(status);
+    this.progress.set({ stage, percent: 0, detail: '', indeterminate: false });
     try {
-      await this.api.Render({
-        clips: clips.map((c) => ({
-          start: c.start,
-          end: c.end,
-          title: c.title,
-          reason: c.reason,
-          score: c.score,
-          description: c.description,
-          hashtags: c.hashtags,
-        })),
-        output,
-        settings: this.settings(),
-      });
+      await run();
     } catch (err) {
       this.busy.set(false);
-      this.error.set(String(err));
+      this.pushToast('err', String(err));
     }
   }
 
@@ -329,8 +463,9 @@ export class BridgeService {
     return this.api ? this.api.PickVideoFile() : '';
   }
 
-  async pickSave(defaultName: string): Promise<string> {
-    return this.api ? this.api.PickSaveFile(defaultName) : '';
+  async pickOutputDir(): Promise<void> {
+    const dir = this.api ? await this.api.PickFolder(this.outputDir()) : '';
+    if (dir) this.outputDir.set(dir);
   }
 
   async pickFont(): Promise<string> {

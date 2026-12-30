@@ -26,12 +26,14 @@ type pythonBridge struct {
 	pending     map[string]chan map[string]any
 	nextID      int
 	running     bool
+	previewDir  string
 }
 
-func newPythonBridge(onEvent func(map[string]any)) *pythonBridge {
+func newPythonBridge(onEvent func(map[string]any), previewDir string) *pythonBridge {
 	return &pythonBridge{
-		onEvent: onEvent,
-		pending: make(map[string]chan map[string]any),
+		onEvent:    onEvent,
+		previewDir: previewDir,
+		pending:    make(map[string]chan map[string]any),
 	}
 }
 
@@ -97,6 +99,9 @@ func (b *pythonBridge) start() error {
 	cmd := exec.Command(py, "-u", "-m", "engine.interfaces.bridge")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
+	if b.previewDir != "" {
+		cmd.Env = append(cmd.Env, "SEMENTE_PREVIEW_DIR="+b.previewDir)
+	}
 	if runtime.GOOS == "windows" {
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	}
@@ -167,7 +172,7 @@ func (b *pythonBridge) readStdout(r io.Reader) {
 
 		if id, ok := evt["id"].(string); ok && id != "" {
 			evType, _ := evt["type"].(string)
-			if evType == "pong" || evType == "settings" || evType == "probe" || evType == "error" {
+			if evType == "pong" || evType == "result" || evType == "probe" || evType == "error" {
 				b.pendingMu.Lock()
 				ch, exists := b.pending[id]
 				if exists {
@@ -276,6 +281,9 @@ func (b *pythonBridge) call(payload map[string]any) (map[string]any, error) {
 	}
 
 	resp := <-ch
+	if msg, failed := resp["error"].(string); failed {
+		return nil, errors.New(msg)
+	}
 	if evType, _ := resp["type"].(string); evType == "error" {
 		msg, _ := resp["message"].(string)
 		return nil, errors.New(msg)

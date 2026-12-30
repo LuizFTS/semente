@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Protocol
 
-from engine.core.cache import is_fresh, prune_expired
 from engine.ai.clips import Clip, parse_clips, select_best, validate_clip
+from engine.ai.heuristic import pick_clips
+from engine.core.cache import is_fresh, prune_expired
 from engine.core.config import Settings
 
 # The transcript goes first and the instructions last: if a local server's context is too small
@@ -114,7 +117,6 @@ _RESPONSE_FORMATS = [
 
 class OpenAIBackend:
     def __init__(self, settings: Settings):
-        import httpx
         from openai import OpenAI
 
         self.name = settings.openai_model
@@ -123,7 +125,7 @@ class OpenAIBackend:
         self._client = OpenAI(
             base_url=settings.openai_base_url,
             api_key=settings.openai_api_key,
-            timeout=httpx.Timeout(7200),
+            timeout=7200,
         )
         self._format = 0
 
@@ -155,6 +157,64 @@ def make_backend(settings: Settings) -> Backend:
     if settings.backend == "openai":
         return OpenAIBackend(settings)
     raise ValueError(f"Backend não suportado: {settings.backend!r} (use 'gemini' ou 'openai')")
+
+
+def check_backend(settings: Settings) -> dict:
+    """Try the configured AI for real and explain what is wrong in plain words.
+
+    Returns ``{"ok", "message", "models", "seconds"}`` plus ``base_url`` when a working address
+    different from the configured one was found (typically a missing ``/v1``).
+    """
+    if settings.backend == "none":
+        return {"ok": True, "message": "Modo sem IA: nada para conectar.", "models": [], "seconds": 0.0}
+    found: dict = {"ok": False, "message": "", "models": [], "seconds": 0.0}
+    if settings.backend == "openai":
+        import httpx
+
+        base = settings.openai_base_url.rstrip("/")
+        headers = {"Authorization": f"Bearer {settings.openai_api_key}"}
+        for url in dict.fromkeys([base, base if base.endswith("/v1") else f"{base}/v1"]):
+            try:
+                reply = httpx.get(f"{url}/models", headers=headers, timeout=8)
+            except httpx.TransportError as exc:
+                found["message"] = f"Nada respondeu em {url}. O servidor está ligado? ({type(exc).__name__})"
+                return found
+            if reply.status_code in (401, 403):
+                found["message"] = f"O servidor em {url} recusou a chave de API."
+                return found
+            try:
+                models = sorted(str(m["id"]) for m in reply.json()["data"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            found["models"] = models
+            if url != base:
+                found["base_url"] = url
+                settings = replace(settings, openai_base_url=url)
+            if models and settings.openai_model not in models:
+                found["message"] = f"Conectado, mas o modelo “{settings.openai_model}” não está no servidor. Escolha um da lista."
+                return found
+            break
+    started = time.monotonic()
+    try:
+        answer = make_backend(settings).complete(_CHECK_PROMPT)
+        parse_clips(answer)
+    except ValueError:
+        found["message"] = "O modelo respondeu, mas não no formato JSON pedido. Tente outro modelo."
+        return found
+    except Exception as exc:
+        found["message"] = f"A IA respondeu com erro: {str(exc)[:300]}"
+        return found
+    seconds = time.monotonic() - started
+    found.update(ok=True, seconds=round(seconds, 1), message=f"Funcionando: {settings.llm_model} respondeu em {seconds:.1f}s.")
+    return found
+
+
+_CHECK_PROMPT = PROMPT.format(
+    count=1,
+    min_s=10,
+    max_s=30,
+    transcript="[0.0-9.0] Você já sentiu medo do futuro?\n[9.0-21.0] A fé não elimina o medo, ela caminha apesar dele.",
+)
 
 
 def format_transcript(segments: list[dict]) -> str:
@@ -249,6 +309,10 @@ def find_clips(
     log=print,
 ) -> list[Clip]:
     """Return up to ``settings.count`` valid, non-overlapping clips, best first."""
+    if backend is None and settings.backend == "none":
+        log("Escolhendo trechos sem IA (frases completas, pausas e palavras-chave)...")
+        return pick_clips(segments, settings.count, settings.min_seconds, settings.max_seconds)
+
     use_disk_cache = backend is None and settings.use_cache and settings.cache_ttl_days > 0
     cached_file = clips_cache_path(segments, settings) if use_disk_cache else None
     if cached_file is not None and is_fresh(cached_file, settings.cache_ttl_days):

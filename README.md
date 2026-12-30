@@ -4,7 +4,7 @@
 
 # Semente
 
-**Transforme pregações e vídeos longos em Shorts verticais com legendas animadas, enquadramento inteligente e IA.**
+**Transforme pregações e vídeos longos em Shorts verticais, com prévia fiel e edição antes de renderizar.**
 
 [English](README.en.md) · **Português (BR)**
 
@@ -24,6 +24,10 @@ O **Semente** é uma ferramenta desktop e CLI de código aberto para transformar
 
 O aplicativo combina uma interface desktop moderna em **Wails (Go) + Angular 22** com um motor em **Python + FFmpeg/libass** acelerado por GPU, focado em qualidade editorial, cortes sem final seco, legendas animadas palavra a palavra e acompanhamento contínuo do pregador.
 
+O fluxo tem quatro passos: **baixar → transcrever → escolher os trechos → conferir e renderizar**. Na aba **Edição**, cada corte já aparece como vai sair. Se estiver bom, um clique renderiza; se não, você corrige só o que precisa.
+
+A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **sem IA nenhuma**.
+
 ---
 
 ## Principais recursos
@@ -41,11 +45,28 @@ O aplicativo combina uma interface desktop moderna em **Wails (Go) + Angular 22*
   - Adição/remoção de palavras: redistribui os tempos proporcionalmente no segmento.
   - Alterações são salvas imediatamente em memória, no arquivo `.txt` e no cache local.
 
-### Seleção de trechos com IA
+### Seleção de trechos
 - **Prompt ajustado para pregações da Palavra:** prioriza unidade de sentido completa (gancho forte e conclusão clara), fidelidade ao contexto bíblico/teológico, bordas limpas em pontuação final e metadados edificantes (título, motivo, descrição e hashtags).
-- **Backends suportados:** **Google Gemini** (`gemini-2.5-flash` com timeout HTTP de 120s) ou qualquer servidor **compatível com OpenAI** (Ollama, LM Studio, llama.cpp).
+- **IA local ou remota:** qualquer servidor **compatível com a API da OpenAI** (Ollama, LM Studio, llama.cpp) ou o **Google Gemini**.
+- **Sem IA:** um seletor offline pontua as frases da transcrição e sugere os trechos sem usar a rede. Ele também assume quando a IA falha.
 - **Resiliência:** transcrições longas são divididas em blocos com sobreposição, respostas JSON são validadas e tentadas novamente automaticamente em caso de erro.
-- **Modo manual:** escolha diretamente início e fim sem consultar a IA.
+- **Modo manual:** escolha diretamente início e fim, ou crie um corte a partir de uma frase da transcrição.
+
+### Estúdio de edição
+- **Prévia fiel:** enquadramento, zoom, legendas, cor e fades aparecem ao vivo. As legendas são desenhadas pela mesma biblioteca do vídeo final (`libass`).
+- **Bordas e trechos:** arraste o início e o fim, remova um pedaço do meio ou restaure o que foi removido.
+- **Remover pausas:** encurta os silêncios longos com um clique, medindo o áudio (sem IA).
+- **Legendas:** corrija palavras, mova, divida, junte ou oculte blocos.
+- **Enquadramento:** arraste o quadro sobre o vídeo onde o automático errou. Suas correções são mantidas quando o automático é refeito.
+- **Aviso de pregador fora do quadro**, com botão para remover o trecho.
+- **Por corte:** estilo da legenda, cor, volume e normalização, título, descrição e hashtags.
+- **Quadro exato** gera o quadro atual pelo FFmpeg, e **Prova** renderiza uma versão leve do corte inteiro.
+- **Desfazer e refazer**, com tudo salvo automaticamente.
+
+### Projetos
+- Cada vídeo analisado vira um projeto em `~/.semente/projects/`, com transcrição, cortes e edições. Reabra pela lista **Projetos recentes**.
+- O vídeo de um projeto não expira com o cache: ele fica no computador até você apagar o projeto.
+- As mudanças feitas em **Configurações** ficam em `~/.semente/settings.json` e valem mais que o `.env`.
 
 ### Renderização rápida (FFmpeg + libass + GPU)
 - **Motor direto FFmpeg + `libass`:** substitui o loop frame a frame do MoviePy (mantido como fallback opcional) por filtros nativos em C.
@@ -53,13 +74,12 @@ O aplicativo combina uma interface desktop moderna em **Wails (Go) + Angular 22*
 - **Progresso real e cancelamento:** leitura direta via `-progress pipe:1`.
 
 ### Acompanhamento inteligente do pregador
-Rastreamento horizontal multi-sinal usando OpenCV 4:
-1. **Rosto frontal** (`haarcascade_frontalface_default`).
-2. **Rosto de perfil** (esquerda e direita espelhada).
-3. **Corpo inteiro em pé** (`HOGDescriptor` — mantém o foco mesmo olhando para a Bíblia ou em planos mais abertos).
-4. **Fallback de movimento horizontal** (`absdiff` — útil em câmera fixa contra parede clara/palco).
+Rastreamento horizontal com OpenCV, nesta ordem:
+1. **Rosto:** detector neural YuNet, incluído no projeto.
+2. **Corpo inteiro em pé** (`HOGDescriptor`): mantém o foco quando o pregador olha para a Bíblia ou em planos mais abertos.
+3. **Movimento horizontal** (`absdiff`): útil em câmera fixa contra parede clara ou palco.
 
-Inclui rejeição de outliers por mediana, suavização centrada sem atraso e `setpts=PTS-STARTPTS` antes do `crop` para manter sincronia exata de tempo.
+Se o YuNet não puder ser carregado, os classificadores Haar (rosto de frente e de perfil) assumem. O rastreamento rejeita outliers por mediana e suaviza o movimento sem atraso.
 
 ### Acabamento editorial e ajuste de cor
 - **Snap automático de bordas:** evita cortar palavras no meio e busca pontuação final próxima antes de encerrar o corte.
@@ -68,7 +88,7 @@ Inclui rejeição de outliers por mediana, suavização centrada sem atraso e `s
 - **Barra de progresso opcional:** barra fina no rodapé acompanhando a duração do Short.
 - **Color grading e nitidez (antes das legendas):**
   - Presets: `none` (Original), `clean` (Limpo — padrão), `warm` (Quente), `crisp` (Definido), `soft_light` (Anti-estouro) e `custom`.
-  - Filtros FFmpeg: `hqdn3d` (redução leve de ruído), `curves` (proteção de altas luzes contra paredes brancas/LEDs estourados), `eq` (brilho, contraste, saturação e gamma), `colorbalance` (temperatura) e `unsharp` (nitidez).
+  - Filtros FFmpeg: `hqdn3d` (redução leve de ruído), `curves` (proteção de altas luzes contra paredes brancas/LEDs estourados), `eq` (brilho, contraste e gamma), `hue` (saturação), `colorbalance` (temperatura) e `unsharp` (nitidez).
   - Como são aplicados antes do `libass`, as legendas mantêm cores puras e máxima nitidez.
 
 ### Legendas animadas
@@ -76,8 +96,8 @@ Inclui rejeição de outliers por mediana, suavização centrada sem atraso e `s
 - **Prévia 9:16 ao vivo** na aba **Configurações**, animando palavras e refletindo cores, posição, tamanho, barra de progresso e ajustes de imagem em tempo real.
 
 ### Cache unificado (2 dias)
-- Vídeos baixados, transcrições e propostas da IA ficam armazenados em `~/.cache/miscoshorts/` (configurável por `SEMENTE_CACHE_DIR` ou `MISCOSHORTS_CACHE_DIR`) com validade padrão de **2 dias** (`CACHE_TTL_DAYS`) e limpeza automática de arquivos expirados.
-- Se uma chamada de rede/IA falhar, repetir a ação reutiliza imediatamente o vídeo e a transcrição em cache.
+- Vídeos baixados, transcrições e propostas da IA ficam em `~/.cache/miscoshorts/` (configurável por `SEMENTE_CACHE_DIR` ou `MISCOSHORTS_CACHE_DIR`). A validade padrão é de **2 dias** (`CACHE_TTL_DAYS`), com limpeza automática do que expirou. Vídeos de projetos salvos são preservados.
+- Se uma chamada de rede ou de IA falhar, repetir a ação reutiliza o vídeo e a transcrição em cache.
 
 ---
 
@@ -86,10 +106,14 @@ Inclui rejeição de outliers por mediana, suavização centrada sem atraso e `s
 ```mermaid
 flowchart LR
     UI["Desktop Semente<br/>Wails v2 (Go) + Angular 22"] <-->|"NDJSON (stdin/stdout)"| BR["engine/interfaces/bridge.py"]
-    BR --> PY["Engine Python<br/>core / media / ai"]
-    PY --> FF["FFmpeg + libass + GPU<br/>engine/render/"]
+    BR --> AN["Análise<br/>download, transcrição, escolha dos trechos"]
+    AN --> PL["Plano de edição<br/>engine/edit/"]
+    UI <-->|"você corrige"| PL
+    PL --> FF["FFmpeg + libass + GPU<br/>engine/render/"]
     FF --> OUT["output/*.mp4 + *.json"]
 ```
+
+O **plano de edição** é um JSON com tudo o que define o corte: trechos, enquadramento, legendas, cor e áudio. A análise o preenche, você corrige no estúdio, e o render só executa. Todos os tempos são do vídeo original, então mudar o início do corte não desloca as legendas nem o enquadramento. O app e a CLI usam o mesmo caminho.
 
 ---
 
@@ -99,49 +123,54 @@ flowchart LR
 .
 ├── pyproject.toml
 ├── requirements.txt
-├── README.md
-├── README.en.md
+├── .env.example
 ├── output/                          # Vídeos e metadados gerados (ignorado pelo git)
-├── docs/
+├── docs/ROADMAP.md
 ├── scripts/                         # Atalhos legados (maker.py, gui.py, cutvideo.py)
-├── tests/                           # Testes unitários e de renderização
-├── engine/                         # Engine Python
-│   ├── __init__.py
-│   ├── __main__.py
+├── tests/                           # Testes do engine
+├── engine/                          # Engine Python
 │   ├── core/
 │   │   ├── config.py                # Settings, SubtitleStyle, VideoGrade e .env
-│   │   ├── cache.py                 # Helpers de cache com TTL
-│   │   └── timeparse.py             # Parse e formatação de tempos
+│   │   ├── user_settings.py         # Configurações alteradas no app
+│   │   ├── projects.py              # Projetos salvos em disco
+│   │   ├── cache.py                 # Cache com validade
+│   │   └── timeparse.py             # Leitura e formatação de tempos
 │   ├── media/
 │   │   ├── download.py              # yt-dlp + cache de vídeo
+│   │   ├── probe.py                 # Dimensões, fps e duração do vídeo
 │   │   ├── transcribe.py            # faster-whisper, openai-whisper, whisper-server
-│   │   ├── srt.py                   # Parser SRT
-│   │   └── smartcrop.py             # Suavização e detecção de rosto
+│   │   ├── framing.py               # Enquadramento automático e avisos
+│   │   ├── smartcrop.py             # Detecção e suavização
+│   │   ├── waveform.py              # Forma de onda e silêncios
+│   │   └── srt.py                   # Leitura de SRT
 │   ├── ai/
 │   │   ├── llm.py                   # Prompt para pregações, Gemini/OpenAI, cache
-│   │   └── clips.py                 # Parse, validação e ranking
+│   │   ├── heuristic.py             # Escolha de trechos sem IA
+│   │   └── clips.py                 # Leitura, validação e ordenação
+│   ├── edit/
+│   │   ├── plan.py                  # Plano de edição
+│   │   └── planner.py               # Proposta → plano (bordas, legendas, enquadramento)
 │   ├── render/
-│   │   ├── ffmpeg_render.py         # Render principal (FFmpeg + GPU + tracking)
-│   │   ├── ass.py                   # Gerador de legendas .ass animadas
-│   │   ├── color_grade.py           # Presets e filtros de cor/iluminação/nitidez
-│   │   ├── captions.py              # Agrupamento e edição com sync de palavras
+│   │   ├── ffmpeg_render.py         # Render do plano, quadro exato e prova
+│   │   ├── ass.py                   # Legendas .ass animadas
+│   │   ├── color_grade.py           # Presets e filtros de cor, luz e nitidez
+│   │   ├── captions.py              # Agrupamento e edição com sincronia de palavras
 │   │   ├── subtitles.py             # Render Pillow (fallback MoviePy)
 │   │   └── moviepy_render.py        # Fallback legado
 │   ├── interfaces/
 │   │   ├── bridge.py                # Bridge NDJSON para Wails/Go
-│   │   ├── cli.py                   # Interface de linha de comando
+│   │   ├── cli.py                   # Linha de comando
 │   │   └── tk_gui.py                # Interface Tkinter legada
-│   └── assets/fonts/                # Fonte Anton (SIL OFL)
+│   └── assets/                      # Fonte Anton e modelo YuNet
 └── desktop/                         # Aplicativo Wails (Go + Angular 22)
-    ├── main.go                      # Janela frameless e embed do frontend
-    ├── app.go                       # Bindings Go e diálogos nativos
+    ├── main.go                      # Janela e frontend embutido
+    ├── app.go                       # Bindings Go, diálogos nativos e servidor de mídia
     ├── bridge.go                    # Ciclo de vida do processo Python
-    ├── wails.json
-    ├── build/                       # Ícones (appicon.png, icon.ico) e binários
+    ├── build/                       # Ícones e binários
     └── frontend/src/app/
-        ├── core/                    # Models, BridgeService e utilitários
-        ├── shared/components/       # icon, titlebar, toggle, slider, stepper, time-input, toast, progress-dock
-        └── features/                # studio, proposals, transcript, settings
+        ├── core/                    # Modelos, BridgeService e utilitários
+        ├── shared/components/       # Componentes reutilizados
+        └── features/                # source, proposals, editor, transcript, settings
 ```
 
 ---
@@ -151,11 +180,11 @@ flowchart LR
 ### Para o engine Python / CLI
 - **Python 3.10+**
 - **FFmpeg** e **ffprobe** no `PATH` (recomendado build completo com `libass` / filtro `ass`)
-- Chave de API do **Google Gemini** (`GEMINI_API_KEY`) ou servidor LLM local compatível com OpenAI (Ollama, LM Studio, llama.cpp)
+- Opcional: um servidor de IA local compatível com a API da OpenAI (Ollama, LM Studio, llama.cpp) ou uma chave do **Google Gemini**. Sem nenhum dos dois, use o modo sem IA.
 
 ### Adicional para compilar o app desktop (Wails + Angular)
-- **Go 1.23+**
-- **Node.js 20+** e `npm`
+- **Go 1.26+**
+- **Node.js 22.22.3+, 24.15+ ou 26+** e `npm`
 - **Wails CLI v2:**
   ```powershell
   go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -182,36 +211,47 @@ Extras disponíveis em `pyproject.toml`:
 
 ### 2. Arquivo `.env`
 
-Crie um arquivo `.env` na raiz do projeto:
+Copie o exemplo e preencha só o que precisar:
 
-```env
-CEREBRO_BACKEND=gemini
-GEMINI_API_KEY=sua_chave_aqui
-GEMINI_MODEL=gemini-2.5-flash
-
-WHISPER_ENGINE=faster-whisper
-WHISPER_MODEL=small
-WHISPER_LANGUAGE=pt
-
-CROP_MODE=auto
-RENDER_ENGINE=ffmpeg
-VIDEO_ENCODER=auto
-VIDEO_GRADE_PRESET=clean
-CACHE_TTL_DAYS=2
+```powershell
+copy .env.example .env
 ```
+
+A configuração da IA também pode ser feita depois, no próprio app.
 
 ### 3. Compilar o aplicativo desktop (`semente.exe`)
 
 ```powershell
-cd desktop/frontend
-npm install
-npm run build
-
-cd ..
-wails build -s -m
+cd desktop
+wails build
 ```
 
-O executável será gerado em `desktop/build/bin/semente.exe`.
+O executável será gerado em `desktop/build/bin/semente.exe`. Ele usa o engine e o `.venv` desta pasta, então não funciona se for movido para fora do projeto.
+
+### 4. Configurar a IA
+
+Em **Configurações → Inteligência Artificial**, escolha uma opção:
+
+- **IA local:** informe o endereço do servidor e o modelo. Os botões preenchem o endereço padrão de cada programa, e **Testar conexão** confirma se o servidor responde.
+
+  | Programa | Endereço |
+  |---|---|
+  | Ollama | `http://localhost:11434/v1` |
+  | LM Studio | `http://localhost:1234/v1` |
+  | llama.cpp (`llama-server`) | `http://localhost:8080/v1` |
+
+- **Gemini:** informe a chave de API.
+- **Sem IA:** nada a configurar.
+
+Na CLI, use o `.env`:
+
+```env
+CEREBRO_BACKEND=openai
+OPENAI_BASE_URL=http://localhost:11434/v1
+OPENAI_MODEL=nome-do-modelo
+```
+
+Se o modelo local tiver pouco contexto, diminua `MAX_TRANSCRIPT_CHARS`.
 
 ---
 
@@ -230,14 +270,28 @@ cd desktop
 wails dev
 ```
 
-Fluxo recomendado no app:
-1. Na aba **Estúdio**, informe a URL do YouTube ou selecione um arquivo local.
-2. Em cultos longos, ative **Período da mensagem** e informe início e fim (`hh:mm:ss`).
-3. Clique em **Transcrever e analisar**.
-4. Na aba **Propostas**, revise os trechos, notas e tempos.
-5. Se necessário, abra a aba **Transcrição**, ative **Apenas trecho selecionado**, corrija ortografia ou palavras faltantes e clique em **Salvar correções**.
-6. Em **Configurações**, ajuste legendas, acabamento e o preset de **Cor, iluminação e definição** com prévia 9:16 ao vivo.
-7. Clique em **Renderizar**. Os arquivos `.mp4` e `.json` de metadados são salvos em `output/`.
+Fluxo no app:
+1. Em **Origem**, informe a URL do YouTube ou selecione um arquivo local. Em cultos longos, ative **Período da mensagem**.
+2. Clique em **Transcrever e analisar**.
+3. Em **Edição**, assista à prévia de cada corte. Está bom? Clique em **Renderizar**.
+4. Se algo não ficou bom, corrija ali mesmo e renderize.
+
+Quando precisar:
+- **Propostas:** lista dos trechos com nota e motivo, para marcar, ajustar ou adicionar cortes. **Renderizar direto** pula a prévia.
+- **Transcrição:** corrige o texto do vídeo inteiro. As correções chegam às legendas.
+- **Configurações:** IA, Whisper e o visual padrão de todos os cortes.
+
+Atalhos da aba **Edição**:
+
+| Tecla | Ação |
+|---|---|
+| `Espaço` | Reproduzir ou pausar |
+| `I` / `O` | Marcar o início ou o fim do corte na posição atual |
+| `←` / `→` | Voltar ou avançar 1 segundo (com `Shift`, cerca de 1 quadro) |
+| `Home` | Ir para o início |
+| `Delete` | Remover o trecho selecionado na linha do tempo |
+| `Esc` | Limpar a seleção |
+| `Ctrl+Z` / `Ctrl+Y` | Desfazer ou refazer |
 
 ### Linha de comando (CLI)
 
@@ -246,6 +300,7 @@ semente "https://www.youtube.com/watch?v=VIDEO_ID"
 semente video.mp4 --range-start 45:00 --range-end 1:35:00 -n 4
 semente video.mp4 --start 12:00 --end 13:05 --grade soft_light
 semente video.mp4 --whisper-model small --lang pt --encoder auto -y
+semente video.mp4 --backend none -n 3
 semente --help
 ```
 
@@ -264,7 +319,7 @@ python scripts/gui.py
 ### IA (LLM)
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `CEREBRO_BACKEND` | `gemini` | `gemini` ou `openai` (Ollama, LM Studio, llama.cpp) |
+| `CEREBRO_BACKEND` | `gemini` | `gemini`, `openai` (Ollama, LM Studio, llama.cpp) ou `none` (sem IA) |
 | `GEMINI_API_KEY` | - | Chave da API Gemini (`GOOGLE_API_KEY` também é aceita) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Modelo Gemini |
 | `OPENAI_BASE_URL` | `http://localhost:11434/v1` | Endpoint compatível com OpenAI |
@@ -272,7 +327,7 @@ python scripts/gui.py
 | `OPENAI_API_KEY` | `none` | Chave, se exigida pelo servidor |
 | `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Limite de caracteres por bloco |
 
-### Transcrição e cache
+### Transcrição, cache e projetos
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `WHISPER_ENGINE` | `openai-whisper` | `faster-whisper` ou `openai-whisper` |
@@ -282,6 +337,7 @@ python scripts/gui.py
 | `WHISPER_API_URL` | `http://localhost:9191/inference` | Endpoint do `whisper-server` |
 | `SEMENTE_CACHE_DIR` | `~/.cache/miscoshorts` | Pasta de cache (`MISCOSHORTS_CACHE_DIR` como fallback) |
 | `CACHE_TTL_DAYS` | `2` | Validade em dias do cache de vídeo, transcrição e IA |
+| `SEMENTE_DATA_DIR` | `~/.semente` | Pasta dos projetos e das configurações do app |
 
 ### Renderização, acabamento e cor
 | Variável | Padrão | Descrição |
@@ -320,10 +376,12 @@ python scripts/gui.py
 
 ## Arquivos gerados
 
-Por padrão, cada execução salva em `output/`:
-- `<nome>.mp4` (ou `<nome>_1.mp4`, `<nome>_2.mp4`...) — vídeo vertical pronto para upload.
-- `<nome>.json` — título, descrição, hashtags, motivo, nota e tempos do trecho.
-- `transcripcion_completa.txt` — URL/origem e transcrição completa (atualizada ao editar na aba **Transcrição**).
+Cada execução salva em `output/` (a pasta pode ser trocada em **Origem**):
+- `<título do corte>.mp4`: vídeo vertical pronto para upload.
+- `<título do corte>.json`: título, descrição, hashtags, motivo, nota e tempos do trecho.
+- `<título do vídeo>-transcricao.txt`: origem e transcrição completa, atualizada quando você edita na aba **Transcrição**.
+
+Um vídeo já renderizado não é sobrescrito: o próximo com o mesmo título recebe um número no fim. A exceção é a CLI com `-o`, que grava exatamente no arquivo informado.
 
 ---
 
@@ -331,8 +389,33 @@ Por padrão, cada execução salva em `output/`:
 
 - **Erro de FFmpeg / `ass` não encontrado:** instale um build completo do FFmpeg (ex.: Gyan.FFmpeg full build no Windows) com suporte a `libass` e confirme com `ffmpeg -filters`.
 - **Transcrição lenta na CPU:** troque `WHISPER_MODEL` para `small` (ou `tiny`/`base`) e defina `WHISPER_LANGUAGE=pt`.
+- **A IA local não responde:** use **Testar conexão** em **Configurações**. O servidor precisa estar rodando, e o endereço costuma terminar em `/v1`.
+- **O vídeo não toca na prévia:** formatos que o WebView2 não abre são convertidos para uma cópia leve só do trecho. O render continua usando o original.
 - **Timeout na API do Gemini:** o timeout é de 120s para evitar travamento infinito. Basta clicar em **Transcrever e analisar** novamente: o vídeo e a transcrição já ficam em cache por 2 dias.
 - **Ícone antigo na barra de tarefas (Windows):** feche eventuais executáveis `-dev.exe` antigos e abra `desktop/build/bin/semente.exe` (ou reinicie `wails dev`).
+
+---
+
+## Desenvolvimento
+
+```powershell
+pip install -e ".[dev,smartcrop]"
+ruff check engine tests
+pytest
+
+cd desktop/frontend
+npm install
+npm test
+npm run build
+
+cd ..
+go vet ./...
+go test ./...
+```
+
+Os testes não usam seus projetos nem o seu cache. Os comandos `go` precisam do frontend compilado, porque o app o embute. O CI roda tudo isso a cada push na `main` e em cada pull request.
+
+O que já foi feito e o que vem depois está em [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -340,4 +423,7 @@ Por padrão, cada execução salva em `output/`:
 
 O motor base evoluiu a partir do projeto original open source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) de **Joaquín Ruiz**.
 
-Distribuído sob licença MIT. A fonte embutida Anton está licenciada sob [SIL Open Font License](engine/assets/fonts/OFL.txt).
+Distribuído sob [licença MIT](LICENSE). Componentes de terceiros mantêm as próprias licenças:
+- Fonte Anton: [SIL Open Font License](engine/assets/fonts/OFL.txt).
+- Detector de rosto YuNet: [MIT](engine/assets/models/YUNET-LICENSE.txt).
+- [JASSUB](https://github.com/ThaUnknown/jassub) (`libass` no navegador), instalado pelo npm e embutido no app compilado: código sob MIT; as bibliotecas compiladas nele têm licenças próprias, incluindo LGPL 2.1. Confira os termos antes de distribuir o executável.

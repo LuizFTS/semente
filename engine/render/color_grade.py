@@ -100,8 +100,11 @@ def build_color_filters(grade: VideoGrade) -> list[str]:
     ct = max(0.5, min(1.8, float(vals["contrast"])))
     sat = max(0.0, min(2.0, float(vals["saturation"])))
     gm = max(0.5, min(1.8, float(vals["gamma"])))
-    if abs(br) > 1e-3 or abs(ct - 1.0) > 1e-3 or abs(sat - 1.0) > 1e-3 or abs(gm - 1.0) > 1e-3:
-        filters.append(f"eq=brightness={br:.3f}:contrast={ct:.3f}:saturation={sat:.3f}:gamma={gm:.3f}")
+    if abs(br) > 1e-3 or abs(ct - 1.0) > 1e-3 or abs(gm - 1.0) > 1e-3:
+        filters.append(f"eq=brightness={br:.3f}:contrast={ct:.3f}:gamma={gm:.3f}")
+    if abs(sat - 1.0) > 1e-3:
+        # Not eq's own saturation: it truncates chroma to 8 bits, which tints the whole image green.
+        filters.append(f"hue=s={sat:.3f}")
 
     # 4. Subtle warm/cool color balance (red/blue shift on shadows & midtones).
     warmth = max(-0.15, min(0.15, float(vals["warmth"])))

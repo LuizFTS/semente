@@ -4,7 +4,7 @@
 
 # Semente
 
-**Turn sermons and long videos into vertical Shorts with animated subtitles, smart framing, and AI.**
+**Turn sermons and long videos into vertical Shorts, with a faithful preview and editing before you render.**
 
 **English** · [Português (BR)](README.md)
 
@@ -24,6 +24,12 @@
 
 It pairs a modern **Wails (Go) + Angular 22** desktop interface with a GPU-accelerated **Python + FFmpeg/libass** engine focused on editorial polish, smooth endings, word-by-word animated subtitles, and reliable speaker tracking.
 
+The flow has four steps: **download → transcribe → pick clips → check and render**. The **Edição** (editing) tab already shows each clip the way it will come out. If it looks good, one click renders it; if not, you fix only what needs fixing.
+
+Clips can be picked by Google Gemini, by a **local AI**, or with **no AI at all**.
+
+The interface is in Brazilian Portuguese, so this guide keeps the names shown on screen.
+
 ---
 
 ## Key Features
@@ -36,30 +42,46 @@ It pairs a modern **Wails (Go) + Angular 22** desktop interface with a GPU-accel
 - **3 supported engines:** `faster-whisper` (recommended default), `openai-whisper`, or a `whisper.cpp` server (`WHISPER_API_URL`).
 - **CPU and music-friendly tuning:** auto-detects CUDA/CPU, uses up to 12 CPU threads, and sets `beam_size=1` with `condition_on_previous_text=False` on CPU to avoid stalls on worship/background music.
 - **Stage-by-stage progress:** reports model load, audio extraction, VAD speech detection, percentage, elapsed time, and live text snippets, with real cancellation support.
-- **Inline transcript editor:** fix spelling or add missing words directly in the **Transcript** tab, with a toggle to show only segments inside the selected clip.
+- **Inline transcript editor:** fix spelling or add missing words directly in the **Transcrição** (transcript) tab, with a toggle to show only segments inside the selected clip.
   - Same word count: preserves exact original word timestamps (zero timing drift).
   - Words added or removed: proportionally redistributes word timings inside the segment.
   - Edits persist in memory, in the `.txt` output, and in the local cache.
 
-### AI Clip Selection
+### Clip Selection
 - **Sermon-aware prompt:** prioritizes complete thoughts (strong opening hook and clear conclusion), theological/contextual fidelity, clean sentence-ending boundaries, and uplifting metadata (title, reason, description, and hashtags).
-- **Supported backends:** **Google Gemini** (`gemini-2.5-flash` with a 120s HTTP timeout) or any **OpenAI-compatible** endpoint (Ollama, LM Studio, llama.cpp).
+- **Local or remote AI:** any **OpenAI-compatible** server (Ollama, LM Studio, llama.cpp) or **Google Gemini**.
+- **No AI:** an offline picker scores the transcript's sentences and suggests clips without using the network. It also takes over when the AI fails.
 - **Resilience:** chunks long transcripts with overlap, validates JSON responses, and retries automatically on invalid outputs.
-- **Manual mode:** pick start and end times directly without calling the LLM.
+- **Manual mode:** pick start and end times directly, or create a clip from a sentence in the transcript.
+
+### Editing Studio
+- **Faithful preview:** framing, zoom, captions, color, and fades are shown live. Captions are drawn by the same library used in the final video (`libass`).
+- **Edges and segments:** drag the start and end, remove a piece from the middle, or restore what was removed.
+- **Pause removal:** shortens long silences in one click by measuring the audio (no AI).
+- **Captions:** fix words, or move, split, merge, and hide blocks.
+- **Framing:** drag the frame over the video where the automatic framing got it wrong. Your corrections are kept when the automatic framing runs again.
+- **Speaker out of frame warning**, with a button to remove that segment.
+- **Per clip:** caption style, color, volume and loudness normalization, title, description, and hashtags.
+- **Quadro exato** (exact frame) renders the current frame with FFmpeg, and **Prova** (proof) renders a light version of the whole clip.
+- **Undo and redo**, with everything saved automatically.
+
+### Projects
+- Every analyzed video becomes a project in `~/.semente/projects/`, with its transcript, clips, and edits. Reopen it from **Projetos recentes** (recent projects).
+- A project's video does not expire with the cache: it stays on the computer until you delete the project.
+- Changes made in **Configurações** (settings) are stored in `~/.semente/settings.json` and take precedence over `.env`.
 
 ### Fast Rendering (FFmpeg + libass + GPU)
 - **Direct FFmpeg + `libass` pipeline:** replaces MoviePy's Python frame loop (kept as an optional fallback) with native C filters.
 - **Automatic H.264 GPU encoder detection:** probes `h264_nvenc` (NVIDIA), `h264_qsv` (Intel QuickSync), and `h264_amf` (AMD), falling back cleanly to `libx264`.
 - **Real progress and cancellation:** reads `-progress pipe:1` in real time.
 
-### Multi-Signal Smart Framing
-Horizontal speaker tracking using OpenCV 4:
-1. **Frontal face** (`haarcascade_frontalface_default`).
-2. **Profile face** (left and horizontally mirrored right).
-3. **Full standing person** (`HOGDescriptor` — keeps framing steady when looking down at a Bible or in wider shots).
-4. **Horizontal motion fallback** (`absdiff` — handles static-camera stage shots against bright walls).
+### Smart Framing
+Horizontal speaker tracking with OpenCV, in this order:
+1. **Face:** YuNet neural detector, bundled with the project.
+2. **Full standing person** (`HOGDescriptor`): keeps framing steady when the speaker looks down at a Bible or in wider shots.
+3. **Horizontal motion** (`absdiff`): handles static-camera stage shots against bright walls.
 
-Includes 3-sample median outlier rejection, zero-lag centered smoothing, and `setpts=PTS-STARTPTS` before cropping to keep frame expressions synced.
+If YuNet cannot be loaded, the Haar classifiers (frontal and profile face) take over. Tracking rejects outliers with a median filter and smooths movement without lag.
 
 ### Editorial Polish and Color Grading
 - **Automatic word/punctuation boundary snapping:** avoids cutting mid-word and extends to nearby sentence endings.
@@ -68,16 +90,16 @@ Includes 3-sample median outlier rejection, zero-lag centered smoothing, and `se
 - **Optional progress bar:** thin bottom progress bar using the subtitle highlight color.
 - **Color grading and sharpness (applied before subtitles):**
   - Presets: `none` (Original), `clean` (default natural studio), `warm` (cinematic warmth), `crisp` (extra sharpness), `soft_light` (highlight recovery for bright walls/LEDs), and `custom`.
-  - FFmpeg filter chain: `hqdn3d` (light denoise), `curves` (highlight roll-off), `eq` (brightness, contrast, saturation, gamma), `colorbalance` (warmth), and `unsharp` (luma sharpening).
+  - FFmpeg filter chain: `hqdn3d` (light denoise), `curves` (highlight roll-off), `eq` (brightness, contrast, gamma), `hue` (saturation), `colorbalance` (warmth), and `unsharp` (luma sharpening).
   - Running color filters prior to `libass` keeps caption colors pure and sharp.
 
 ### Animated Subtitles
 - Word-by-word `.ass` subtitles (`libass`) with **pop/scale animation**, soft drop shadow, custom fonts (bundled `Anton` by default), and optional active-word **highlight pill** with automatic contrast.
-- **Live 9:16 preview** in **Settings**, cycling words and reflecting colors, position, size, progress bar, and image adjustments immediately.
+- **Live 9:16 preview** in **Configurações**, cycling words and reflecting colors, position, size, progress bar, and image adjustments immediately.
 
 ### Unified 2-Day Disk Cache
-- Downloaded videos, transcripts, and AI clip proposals are cached in `~/.cache/miscoshorts/` (override with `SEMENTE_CACHE_DIR` or `MISCOSHORTS_CACHE_DIR`) with a default **2-day TTL** (`CACHE_TTL_DAYS`) and automatic expiry cleanup.
-- If a network or API call fails, retrying immediately reuses the cached video and transcript.
+- Downloaded videos, transcripts, and AI clip proposals are cached in `~/.cache/miscoshorts/` (override with `SEMENTE_CACHE_DIR` or `MISCOSHORTS_CACHE_DIR`). The default lifetime is **2 days** (`CACHE_TTL_DAYS`), with automatic cleanup of expired files. Videos used by saved projects are kept.
+- If a network or AI call fails, retrying reuses the cached video and transcript.
 
 ---
 
@@ -86,10 +108,14 @@ Includes 3-sample median outlier rejection, zero-lag centered smoothing, and `se
 ```mermaid
 flowchart LR
     UI["Semente Desktop<br/>Wails v2 (Go) + Angular 22"] <-->|"NDJSON (stdin/stdout)"| BR["engine/interfaces/bridge.py"]
-    BR --> PY["Python Engine<br/>core / media / ai"]
-    PY --> FF["FFmpeg + libass + GPU<br/>engine/render/"]
+    BR --> AN["Analysis<br/>download, transcription, clip selection"]
+    AN --> PL["Edit plan<br/>engine/edit/"]
+    UI <-->|"your corrections"| PL
+    PL --> FF["FFmpeg + libass + GPU<br/>engine/render/"]
     FF --> OUT["output/*.mp4 + *.json"]
 ```
+
+The **edit plan** is a JSON document with everything that defines a clip: segments, framing, captions, color, and audio. The analysis fills it in, you correct it in the studio, and the renderer only executes it. All times refer to the source video, so moving a clip's start never shifts captions or framing. The app and the CLI share the same path.
 
 ---
 
@@ -99,31 +125,37 @@ flowchart LR
 .
 ├── pyproject.toml
 ├── requirements.txt
-├── README.md
-├── README.en.md
+├── .env.example
 ├── output/                          # Generated videos and metadata (gitignored)
-├── docs/
+├── docs/ROADMAP.md                  # In Portuguese
 ├── scripts/                         # Legacy launchers (maker.py, gui.py, cutvideo.py)
-├── tests/                           # Unit and render tests
-├── engine/                         # Python engine
-│   ├── __init__.py
-│   ├── __main__.py
+├── tests/                           # Engine tests
+├── engine/                          # Python engine
 │   ├── core/
 │   │   ├── config.py                # Settings, SubtitleStyle, VideoGrade, .env
-│   │   ├── cache.py                 # TTL cache helpers
+│   │   ├── user_settings.py         # Settings changed in the app
+│   │   ├── projects.py              # Projects saved on disk
+│   │   ├── cache.py                 # Cache with expiry
 │   │   └── timeparse.py             # Time parsing and formatting
 │   ├── media/
 │   │   ├── download.py              # yt-dlp + video cache
+│   │   ├── probe.py                 # Video dimensions, fps, and duration
 │   │   ├── transcribe.py            # faster-whisper, openai-whisper, whisper-server
-│   │   ├── srt.py                   # SRT parser
-│   │   └── smartcrop.py             # Track smoothing and face helpers
+│   │   ├── framing.py               # Automatic framing and warnings
+│   │   ├── smartcrop.py             # Detection and smoothing
+│   │   ├── waveform.py              # Waveform and silences
+│   │   └── srt.py                   # SRT parser
 │   ├── ai/
 │   │   ├── llm.py                   # Sermon prompt, Gemini/OpenAI backends, cache
-│   │   └── clips.py                 # Clip parsing, validation, ranking
+│   │   ├── heuristic.py             # Clip selection without AI
+│   │   └── clips.py                 # Parsing, validation, ranking
+│   ├── edit/
+│   │   ├── plan.py                  # Edit plan
+│   │   └── planner.py               # Proposal → plan (edges, captions, framing)
 │   ├── render/
-│   │   ├── ffmpeg_render.py         # Primary FFmpeg + GPU + tracking renderer
-│   │   ├── ass.py                   # Animated .ass subtitle generator
-│   │   ├── color_grade.py           # Presets and color/lighting/sharpness filters
+│   │   ├── ffmpeg_render.py         # Plan renderer, exact frame, and proof
+│   │   ├── ass.py                   # Animated .ass subtitles
+│   │   ├── color_grade.py           # Color, light, and sharpness presets and filters
 │   │   ├── captions.py              # Caption grouping and word-synced editing
 │   │   ├── subtitles.py             # Pillow captions (MoviePy fallback)
 │   │   └── moviepy_render.py        # Legacy MoviePy fallback
@@ -131,17 +163,16 @@ flowchart LR
 │   │   ├── bridge.py                # NDJSON bridge for Wails/Go
 │   │   ├── cli.py                   # Command-line interface
 │   │   └── tk_gui.py                # Legacy Tkinter GUI
-│   └── assets/fonts/                # Bundled Anton font (SIL OFL)
+│   └── assets/                      # Anton font and YuNet model
 └── desktop/                         # Wails desktop app (Go + Angular 22)
-    ├── main.go                      # Frameless window and embedded assets
-    ├── app.go                       # Go bindings and native file dialogs
-    ├── bridge.go                    # Python bridge process manager
-    ├── wails.json
-    ├── build/                       # Icons (appicon.png, icon.ico) and binaries
+    ├── main.go                      # Window and embedded frontend
+    ├── app.go                       # Go bindings, native dialogs, and media server
+    ├── bridge.go                    # Python process manager
+    ├── build/                       # Icons and binaries
     └── frontend/src/app/
         ├── core/                    # Models, BridgeService, utilities
-        ├── shared/components/       # icon, titlebar, toggle, slider, stepper, time-input, toast, progress-dock
-        └── features/                # studio, proposals, transcript, settings
+        ├── shared/components/       # Reused components
+        └── features/                # source, proposals, editor, transcript, settings
 ```
 
 ---
@@ -151,11 +182,11 @@ flowchart LR
 ### Python Engine / CLI
 - **Python 3.10+**
 - **FFmpeg** and **ffprobe** on your `PATH` (full build with `libass` / `ass` filter recommended)
-- A **Google Gemini API key** (`GEMINI_API_KEY`) or an OpenAI-compatible local LLM server (Ollama, LM Studio, llama.cpp)
+- Optional: a local AI server compatible with the OpenAI API (Ollama, LM Studio, llama.cpp) or a **Google Gemini** key. With neither, use the no-AI mode.
 
 ### Additional for Building the Desktop App (Wails + Angular)
-- **Go 1.23+**
-- **Node.js 20+** and `npm`
+- **Go 1.26+**
+- **Node.js 22.22.3+, 24.15+ or 26+** and `npm`
 - **Wails CLI v2:**
   ```powershell
   go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -182,36 +213,47 @@ Optional extras defined in `pyproject.toml`:
 
 ### 2. Environment File (`.env`)
 
-Create a `.env` file in the repository root:
+Copy the example and fill in only what you need:
 
-```env
-CEREBRO_BACKEND=gemini
-GEMINI_API_KEY=your_api_key_here
-GEMINI_MODEL=gemini-2.5-flash
-
-WHISPER_ENGINE=faster-whisper
-WHISPER_MODEL=small
-WHISPER_LANGUAGE=pt
-
-CROP_MODE=auto
-RENDER_ENGINE=ffmpeg
-VIDEO_ENCODER=auto
-VIDEO_GRADE_PRESET=clean
-CACHE_TTL_DAYS=2
+```powershell
+copy .env.example .env
 ```
+
+The AI can also be configured later, inside the app.
 
 ### 3. Build the Desktop Executable (`semente.exe`)
 
 ```powershell
-cd desktop/frontend
-npm install
-npm run build
-
-cd ..
-wails build -s -m
+cd desktop
+wails build
 ```
 
-The executable is built at `desktop/build/bin/semente.exe`.
+The executable is built at `desktop/build/bin/semente.exe`. It uses the engine and the `.venv` in this folder, so it does not work if moved out of the project.
+
+### 4. Configure the AI
+
+In **Configurações → Inteligência Artificial**, pick one option:
+
+- **IA local** (local AI): enter the server address and the model. The shortcuts fill in each program's default address, and **Testar conexão** (test connection) checks that the server answers.
+
+  | Program | Address |
+  |---|---|
+  | Ollama | `http://localhost:11434/v1` |
+  | LM Studio | `http://localhost:1234/v1` |
+  | llama.cpp (`llama-server`) | `http://localhost:8080/v1` |
+
+- **Gemini:** enter the API key.
+- **Sem IA** (no AI): nothing to configure.
+
+For the CLI, use `.env`:
+
+```env
+CEREBRO_BACKEND=openai
+OPENAI_BASE_URL=http://localhost:11434/v1
+OPENAI_MODEL=model-name
+```
+
+If your local model has a small context window, lower `MAX_TRANSCRIPT_CHARS`.
 
 ---
 
@@ -230,14 +272,28 @@ cd desktop
 wails dev
 ```
 
-Recommended workflow:
-1. In **Estúdio**, paste a YouTube URL or pick a local video file.
-2. For long services, enable **Período da mensagem** and set start/end times (`hh:mm:ss`).
-3. Click **Transcrever e analisar**.
-4. Review proposals, scores, and timestamps in **Propostas**.
-5. Optionally open **Transcrição**, toggle **Apenas trecho selecionado**, fix spelling or add missing words, and click **Salvar correções**.
-6. In **Configurações**, tune subtitles, polish settings, and **Cor, iluminação e definição** using the live 9:16 preview.
-7. Click **Renderizar**. Exported `.mp4` and `.json` metadata files are saved to `output/`.
+Workflow in the app:
+1. In **Origem** (source), enter a YouTube URL or pick a local file. For long services, enable **Período da mensagem** (message time range).
+2. Click **Transcrever e analisar** (transcribe and analyze).
+3. In **Edição** (editing), watch each clip's preview. Looks good? Click **Renderizar** (render).
+4. If something is off, fix it right there and render.
+
+When you need them:
+- **Propostas** (proposals): the list of clips with score and reason, to select, adjust, or add clips. **Renderizar direto** skips the preview.
+- **Transcrição** (transcript): fixes the text of the whole video. Corrections reach the captions.
+- **Configurações** (settings): AI, Whisper, and the default look of every clip.
+
+Shortcuts in the **Edição** tab:
+
+| Key | Action |
+|---|---|
+| `Space` | Play or pause |
+| `I` / `O` | Set the clip's start or end at the current position |
+| `←` / `→` | Go back or forward 1 second (with `Shift`, about 1 frame) |
+| `Home` | Go to the start |
+| `Delete` | Remove the segment selected on the timeline |
+| `Esc` | Clear the selection |
+| `Ctrl+Z` / `Ctrl+Y` | Undo or redo |
 
 ### Command Line (CLI)
 
@@ -246,6 +302,7 @@ semente "https://www.youtube.com/watch?v=VIDEO_ID"
 semente video.mp4 --range-start 45:00 --range-end 1:35:00 -n 4
 semente video.mp4 --start 12:00 --end 13:05 --grade soft_light
 semente video.mp4 --whisper-model small --lang pt --encoder auto -y
+semente video.mp4 --backend none -n 3
 semente --help
 ```
 
@@ -264,7 +321,7 @@ python scripts/gui.py
 ### AI (LLM)
 | Variable | Default | Description |
 |---|---|---|
-| `CEREBRO_BACKEND` | `gemini` | `gemini` or `openai` (Ollama, LM Studio, llama.cpp) |
+| `CEREBRO_BACKEND` | `gemini` | `gemini`, `openai` (Ollama, LM Studio, llama.cpp), or `none` (no AI) |
 | `GEMINI_API_KEY` | - | Gemini API key (`GOOGLE_API_KEY` is also accepted) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model |
 | `OPENAI_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible base URL |
@@ -272,7 +329,7 @@ python scripts/gui.py
 | `OPENAI_API_KEY` | `none` | API key if required by the server |
 | `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Max characters per chunk |
 
-### Transcription and Cache
+### Transcription, Cache, and Projects
 | Variable | Default | Description |
 |---|---|---|
 | `WHISPER_ENGINE` | `openai-whisper` | `faster-whisper` or `openai-whisper` |
@@ -282,6 +339,7 @@ python scripts/gui.py
 | `WHISPER_API_URL` | `http://localhost:9191/inference` | `whisper-server` endpoint |
 | `SEMENTE_CACHE_DIR` | `~/.cache/miscoshorts` | Cache directory (`MISCOSHORTS_CACHE_DIR` fallback) |
 | `CACHE_TTL_DAYS` | `2` | TTL in days for video, transcript, and AI caches |
+| `SEMENTE_DATA_DIR` | `~/.semente` | Folder for projects and app settings |
 
 ### Rendering, Polish, and Color Grading
 | Variable | Default | Description |
@@ -320,10 +378,12 @@ python scripts/gui.py
 
 ## Output Files
 
-By default, every run saves into `output/`:
-- `<name>.mp4` (or `<name>_1.mp4`, `<name>_2.mp4`...) — vertical Short ready to upload.
-- `<name>.json` — title, description, hashtags, reason, score, and timestamps.
-- `transcripcion_completa.txt` — source URL/path and full transcript (kept updated after inline edits).
+Every run saves into `output/` (the folder can be changed in **Origem**):
+- `<clip title>.mp4`: vertical Short ready to upload.
+- `<clip title>.json`: title, description, hashtags, reason, score, and timestamps.
+- `<video title>-transcricao.txt`: source and full transcript, updated when you edit it in the **Transcrição** tab.
+
+A rendered video is not overwritten: the next one with the same title gets a number at the end. The exception is the CLI with `-o`, which writes exactly to the file you name.
 
 ---
 
@@ -331,8 +391,33 @@ By default, every run saves into `output/`:
 
 - **FFmpeg / missing `ass` filter:** install a full FFmpeg build (e.g. Gyan.FFmpeg full build on Windows) compiled with `libass` and verify with `ffmpeg -filters`.
 - **Slow transcription on CPU:** switch `WHISPER_MODEL` to `small` (or `tiny`/`base`) and set `WHISPER_LANGUAGE=pt`.
+- **The local AI does not answer:** use **Testar conexão** in **Configurações**. The server must be running, and the address usually ends in `/v1`.
+- **The video does not play in the preview:** formats WebView2 cannot open are converted into a light copy of just that part. Rendering still uses the original.
 - **Gemini API timeout:** requests time out cleanly after 120s instead of hanging forever. Re-run **Transcrever e analisar** to reuse the 2-day video and transcript cache immediately.
 - **Old Wails taskbar icon on Windows:** close any previously running `*-dev.exe` binary and launch `desktop/build/bin/semente.exe` (or restart `wails dev`).
+
+---
+
+## Development
+
+```powershell
+pip install -e ".[dev,smartcrop]"
+ruff check engine tests
+pytest
+
+cd desktop/frontend
+npm install
+npm test
+npm run build
+
+cd ..
+go vet ./...
+go test ./...
+```
+
+Tests never touch your projects or your cache. The `go` commands need the built frontend, because the app embeds it. CI runs all of this on every push to `main` and on every pull request.
+
+What is done and what comes next is in [docs/ROADMAP.md](docs/ROADMAP.md) (in Portuguese).
 
 ---
 
@@ -340,4 +425,7 @@ By default, every run saves into `output/`:
 
 The core engine evolved from the open-source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) project by **Joaquín Ruiz**.
 
-Licensed under the MIT License. The bundled Anton font is licensed under the [SIL Open Font License](engine/assets/fonts/OFL.txt).
+Licensed under the [MIT License](LICENSE). Third-party components keep their own licenses:
+- Anton font: [SIL Open Font License](engine/assets/fonts/OFL.txt).
+- YuNet face detector: [MIT](engine/assets/models/YUNET-LICENSE.txt).
+- [JASSUB](https://github.com/ThaUnknown/jassub) (`libass` in the browser), installed from npm and embedded in the built app: MIT code; the libraries compiled into it have their own licenses, including LGPL 2.1. Check the terms before distributing the executable.

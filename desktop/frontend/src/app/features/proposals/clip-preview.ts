@@ -21,7 +21,7 @@ import { IconComponent } from '../../shared/components/icon';
   template: `
     <div class="clip-preview">
       <div class="clip-preview-head">
-        <span class="clip-preview-label">Preview bruto</span>
+        <span class="clip-preview-label">Vídeo original</span>
         <span class="tag tabular">
           @if (mode() === 'fallback') {
             Rápido
@@ -34,7 +34,7 @@ import { IconComponent } from '../../shared/components/icon';
 
       @if (!hasSource) {
         <div class="clip-preview-empty">
-          Analise um vídeo no Estúdio para visualizar o trecho.
+          Analise um vídeo em Origem para visualizar o trecho.
         </div>
       } @else {
         <div class="clip-preview-stage">

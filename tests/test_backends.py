@@ -5,8 +5,8 @@ import pytest
 openai = pytest.importorskip("openai")
 httpx = pytest.importorskip("httpx")
 
-from engine.core.config import Settings  # noqa: E402
 from engine.ai.llm import OpenAIBackend, clips_schema  # noqa: E402
+from engine.core.config import Settings  # noqa: E402
 
 
 def test_schema_requires_every_field_in_strict_mode():

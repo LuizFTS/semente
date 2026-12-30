@@ -1,17 +1,19 @@
-import { Component, OnInit, computed, effect, signal } from '@angular/core';
+import { Component, OnInit, computed, effect, signal, untracked } from '@angular/core';
 import { TranscriptSegment } from './core/models/studio.models';
 import { BridgeService } from './core/services/bridge.service';
-import { formatTime, parseTime } from './core/utils/time';
+import { parseTime } from './core/utils/time';
+import { EditorViewComponent } from './features/editor/editor-view';
+import { EditorService } from './features/editor/editor.service';
 import { ProposalsViewComponent } from './features/proposals/proposals-view';
 import { SettingsViewComponent } from './features/settings/settings-view';
-import { StudioViewComponent } from './features/studio/studio-view';
+import { SourceViewComponent } from './features/source/source-view';
 import { TranscriptViewComponent } from './features/transcript/transcript-view';
 import { IconComponent } from './shared/components/icon';
 import { ProgressDockComponent } from './shared/components/progress-dock';
 import { TitlebarComponent } from './shared/components/titlebar';
 import { ToastStackComponent } from './shared/components/toast';
 
-type TabKey = 'studio' | 'proposals' | 'transcript' | 'settings';
+type TabKey = 'source' | 'proposals' | 'editor' | 'transcript' | 'settings';
 
 @Component({
   selector: 'app-root',
@@ -21,8 +23,9 @@ type TabKey = 'studio' | 'proposals' | 'transcript' | 'settings';
     TitlebarComponent,
     ToastStackComponent,
     ProgressDockComponent,
-    StudioViewComponent,
+    SourceViewComponent,
     ProposalsViewComponent,
+    EditorViewComponent,
     TranscriptViewComponent,
     SettingsViewComponent,
   ],
@@ -30,12 +33,21 @@ type TabKey = 'studio' | 'proposals' | 'transcript' | 'settings';
   styleUrl: './app.css',
 })
 export class App implements OnInit {
-  readonly tab = signal<TabKey>('studio');
+  readonly tab = signal<TabKey>('source');
   readonly showLogs = signal(true);
-  readonly selectedIdx = signal<number | null>(null);
+  /** The editor needs the room: there the console stays closed until asked for. */
+  readonly editorLogs = signal(false);
+  readonly compact = computed(() => this.tab() === 'editor' && this.bridge.proposals().length > 0);
+  readonly tabs: { id: TabKey; label: string; icon: string }[] = [
+    { id: 'source', label: 'Origem', icon: 'film' },
+    { id: 'proposals', label: 'Propostas', icon: 'scissors' },
+    { id: 'editor', label: 'Edição', icon: 'clapper' },
+    { id: 'transcript', label: 'Transcrição', icon: 'file-text' },
+    { id: 'settings', label: 'Configurações', icon: 'sliders' },
+  ];
+  readonly sectionTitle = computed(() => this.tabs.find((t) => t.id === this.tab())!.label);
 
   source = '';
-  output = 'output/short_con_subs.mp4';
   rangeEnabled = false;
   rangeStart = '';
   rangeEnd = '';
@@ -43,41 +55,17 @@ export class App implements OnInit {
   manualStart = '';
   manualEnd = '';
 
-  readonly sectionTitle = computed(() => {
-    const map: Record<TabKey, string> = {
-      studio: 'Estúdio',
-      proposals: 'Propostas',
-      transcript: 'Transcrição',
-      settings: 'Configurações',
-    };
-    return map[this.tab()];
-  });
-
-  readonly selectedCount = computed(
-    () => this.bridge.proposals().filter((c) => c.selected).length
-  );
-
-  readonly activeProposal = computed(() => {
-    const idx = this.selectedIdx();
-    const list = this.bridge.proposals();
-    return idx !== null && idx >= 0 && idx < list.length ? list[idx] : null;
-  });
-
-  private outputInitialized = false;
-
-  constructor(public bridge: BridgeService) {
+  constructor(
+    public bridge: BridgeService,
+    public editor: EditorService
+  ) {
+    // A project is ready: show the clips as they will be rendered.
     effect(() => {
-      const def = this.bridge.defaultOutput();
-      if (!this.outputInitialized && def && def !== 'output/short_con_subs.mp4') {
-        this.output = def;
-        this.outputInitialized = true;
-      }
-    });
-
-    effect(() => {
-      if (this.bridge.proposals().length > 0 && this.selectedIdx() === null) {
-        this.selectedIdx.set(0);
-      }
+      if (!this.bridge.projectOpened()) return;
+      untracked(() => {
+        this.source = this.bridge.analyzedSource();
+        this.tab.set(this.bridge.proposals().length ? 'editor' : 'proposals');
+      });
     });
   }
 
@@ -85,24 +73,14 @@ export class App implements OnInit {
     this.bridge.init();
   }
 
+  toggleLogs(): void {
+    const logs = this.compact() ? this.editorLogs : this.showLogs;
+    logs.update((v) => !v);
+  }
+
   async browseVideo(): Promise<void> {
     const p = await this.bridge.pickVideo();
     if (p) this.source = p;
-  }
-
-  async browseOutput(): Promise<void> {
-    const p = await this.bridge.pickSave(this.output);
-    if (p) {
-      this.output = p;
-      this.outputInitialized = true;
-    }
-  }
-
-  async browseFont(): Promise<void> {
-    const p = await this.bridge.pickFont();
-    if (p) {
-      this.bridge.settings.update((s) => ({ ...s, subtitles: { ...s.subtitles, font: p } }));
-    }
   }
 
   async runAnalyze(): Promise<void> {
@@ -133,33 +111,21 @@ export class App implements OnInit {
         return;
       }
     }
-    this.selectedIdx.set(null);
-    await this.bridge.analyze(this.source.trim(), this.output.trim(), manual, range);
+    await this.bridge.analyze(this.source.trim(), manual, range);
   }
 
-  async runRender(): Promise<void> {
-    const selected = this.bridge.proposals().filter((c) => c.selected);
-    if (selected.length === 0) {
-      this.bridge.pushToast('err', 'Marque pelo menos um trecho na aba Propostas.');
-      this.tab.set('proposals');
-      return;
-    }
-    await this.bridge.render(selected, this.output.trim());
-  }
-
-  useSegmentAsManual(seg: TranscriptSegment): void {
-    this.mode = 'manual';
-    this.manualStart = formatTime(seg.start);
-    this.manualEnd = formatTime(seg.start + 45);
-    this.bridge.pushToast('info', `Início definido em ${this.manualStart}`);
-    this.tab.set('studio');
-  }
-
-  openOutputDir(): void {
-    this.bridge.openFolder(this.output);
+  /** New clip from a line of the transcript, as long as the limits in the settings allow. */
+  createClip(seg: TranscriptSegment): void {
+    const wanted = seg.start + this.bridge.settings().max_seconds;
+    const last = this.bridge
+      .transcriptSegments()
+      .filter((s) => s.start >= seg.start && s.end <= wanted)
+      .at(-1);
+    this.editor.addClip(seg.start, last?.end ?? wanted, seg.text.trim().slice(0, 60));
+    this.tab.set('editor');
   }
 
   openTranscriptDir(): void {
-    this.bridge.openFolder(this.bridge.transcriptFile() || this.output);
+    this.bridge.openFolder(this.bridge.transcriptFile() || this.bridge.outputDir());
   }
 }

@@ -5,38 +5,22 @@
     [busy]="bridge.busy()"
     [encoder]="bridge.encoder()" />
 
-  <div class="studio-body">
+  <div class="studio-body" [class.compact]="compact()">
     <aside class="sidebar">
       <div>
         <div class="nav-group-label">Workspace</div>
         <nav class="nav-list">
-          <button class="nav-item" [class.active]="tab() === 'studio'" (click)="tab.set('studio')">
-            <span class="nav-item-left">
-              <app-icon name="film" [size]="16" />
-              <span>Estúdio</span>
-            </span>
-          </button>
-          <button class="nav-item" [class.active]="tab() === 'proposals'" (click)="tab.set('proposals')">
-            <span class="nav-item-left">
-              <app-icon name="scissors" [size]="16" />
-              <span>Propostas</span>
-            </span>
-            @if (bridge.proposals().length > 0) {
-              <span class="nav-badge tabular">{{ bridge.proposals().length }}</span>
-            }
-          </button>
-          <button class="nav-item" [class.active]="tab() === 'transcript'" (click)="tab.set('transcript')">
-            <span class="nav-item-left">
-              <app-icon name="file-text" [size]="16" />
-              <span>Transcrição</span>
-            </span>
-          </button>
-          <button class="nav-item" [class.active]="tab() === 'settings'" (click)="tab.set('settings')">
-            <span class="nav-item-left">
-              <app-icon name="sliders" [size]="16" />
-              <span>Configurações</span>
-            </span>
-          </button>
+          @for (t of tabs; track t.id) {
+            <button class="nav-item" [title]="t.label" [class.active]="tab() === t.id" (click)="tab.set(t.id)">
+              <span class="nav-item-left">
+                <app-icon [name]="t.icon" [size]="16" />
+                <span class="nav-label">{{ t.label }}</span>
+              </span>
+              @if (t.id === 'proposals' && bridge.proposals().length > 0) {
+                <span class="nav-badge tabular">{{ bridge.proposals().length }}</span>
+              }
+            </button>
+          }
         </nav>
       </div>
 
@@ -58,38 +42,33 @@
 
     <main class="workspace">
       @switch (tab()) {
-        @case ('studio') {
-          <app-studio-view
+        @case ('source') {
+          <app-source-view
             [(source)]="source"
-            [(output)]="output"
             [(rangeEnabled)]="rangeEnabled"
             [(rangeStart)]="rangeStart"
             [(rangeEnd)]="rangeEnd"
             [(mode)]="mode"
             [(manualStart)]="manualStart"
             [(manualEnd)]="manualEnd"
-            [selectedCount]="selectedCount()"
             (browseVideo)="browseVideo()"
-            (browseOutput)="browseOutput()"
-            (openOutput)="openOutputDir()"
             (analyze)="runAnalyze()"
-            (render)="runRender()" />
+            (resume)="tab.set('editor')" />
         }
         @case ('proposals') {
-          <app-proposals-view
-            [selectedIdx]="selectedIdx()"
-            (selectedIdxChange)="selectedIdx.set($event)"
-            [selectedCount]="selectedCount()"
-            (render)="runRender()" />
+          <app-proposals-view (openEditor)="tab.set('editor')" />
+        }
+        @case ('editor') {
+          <app-editor-view />
         }
         @case ('transcript') {
           <app-transcript-view
-            [activeClip]="activeProposal()"
+            [activeClip]="editor.clip()"
             (openFolder)="openTranscriptDir()"
-            (useAsManual)="useSegmentAsManual($event)" />
+            (createClip)="createClip($event)" />
         }
         @case ('settings') {
-          <app-settings-view (browseFont)="browseFont()" />
+          <app-settings-view />
         }
       }
     </main>
@@ -99,8 +78,8 @@
       [busy]="bridge.busy()"
       [progress]="bridge.progress()"
       [logs]="bridge.logs()"
-      [showLogs]="showLogs()"
-      (toggleLogs)="showLogs.set(!showLogs())"
+      [showLogs]="compact() ? editorLogs() : showLogs()"
+      (toggleLogs)="toggleLogs()"
       (clearLogs)="bridge.clearLogs()"
       (cancel)="bridge.cancel()" />
   </div>

@@ -49,8 +49,13 @@
                 "input": "public"
               }
             ],
+            "allowedCommonJsDependencies": [
+              "rvfc-polyfill",
+              "throughput"
+            ],
             "styles": [
-              "src/styles.css"
+              "src/styles.css",
+              "src/editor.css"
             ]
           },
           "configurations": {

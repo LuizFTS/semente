@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { ProjectSummary } from '../../core/models/plan.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { IconComponent } from '../../shared/components/icon';
 import { StepperComponent } from '../../shared/components/stepper';
@@ -8,17 +9,17 @@ import { TimeInputComponent } from '../../shared/components/time-input';
 import { ToggleComponent } from '../../shared/components/toggle';
 
 @Component({
-  selector: 'app-studio-view',
+  selector: 'app-source-view',
   standalone: true,
   imports: [CommonModule, FormsModule, IconComponent, ToggleComponent, StepperComponent, TimeInputComponent],
   template: `
     <div class="view-enter">
       <div class="page-head">
         <div>
-          <h1 class="page-title">Estúdio de Cortes</h1>
-          <p class="page-subtitle">Prepare pregações e vídeos longos para Shorts verticais com legendas animadas.</p>
+          <h1 class="page-title">Origem</h1>
+          <p class="page-subtitle">Escolha a pregação. Os cortes chegam prontos na aba Edição, para você conferir e renderizar.</p>
         </div>
-        <button class="btn" (click)="openOutput.emit()">
+        <button class="btn" (click)="bridge.openFolder(bridge.outputDir())">
           <app-icon name="folder" [size]="15" />
           Abrir saída
         </button>
@@ -45,16 +46,16 @@ import { ToggleComponent } from '../../shared/components/toggle';
           </div>
         </div>
         <div class="field">
-          <label class="field-label">Arquivo de saída</label>
+          <label class="field-label">Pasta dos vídeos prontos</label>
           <div class="input-group">
             <input
               type="text"
               class="mono"
-              [ngModel]="output"
-              (ngModelChange)="outputChange.emit($event)" />
-            <button class="btn" (click)="browseOutput.emit()">Destino</button>
+              [value]="bridge.outputDir()"
+              (change)="bridge.outputDir.set($any($event.target).value.trim())" />
+            <button class="btn" (click)="bridge.pickOutputDir()">Escolher</button>
           </div>
-          <span class="field-hint">Com múltiplos cortes, os arquivos são numerados automaticamente (_1, _2…).</span>
+          <span class="field-hint">Cada corte recebe o próprio título como nome. Nada é sobrescrito.</span>
         </div>
       </section>
 
@@ -106,7 +107,7 @@ import { ToggleComponent } from '../../shared/components/toggle';
         <div class="segmented">
           <button class="seg-btn" [class.active]="mode === 'auto'" (click)="modeChange.emit('auto')">
             <app-icon name="sparkles" [size]="14" />
-            Automático com IA
+            {{ bridge.settings().backend === 'none' ? 'Automático sem IA' : 'Automático com IA' }}
           </button>
           <button class="seg-btn" [class.active]="mode === 'manual'" (click)="modeChange.emit('manual')">
             <app-icon name="scissors" [size]="14" />
@@ -123,7 +124,7 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 [max]="20"
                 [step]="1"
                 [value]="bridge.settings().count"
-                (valueChange)="bridge.settings().count = $event" />
+                (valueChange)="bridge.set({ count: $event })" />
             </div>
             <div class="field">
               <label class="field-label">Mínimo</label>
@@ -133,7 +134,7 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 [step]="5"
                 suffix="s"
                 [value]="bridge.settings().min_seconds"
-                (valueChange)="bridge.settings().min_seconds = $event" />
+                (valueChange)="bridge.set({ min_seconds: $event })" />
             </div>
             <div class="field">
               <label class="field-label">Máximo</label>
@@ -143,7 +144,7 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 [step]="5"
                 suffix="s"
                 [value]="bridge.settings().max_seconds"
-                (valueChange)="bridge.settings().max_seconds = $event" />
+                (valueChange)="bridge.set({ max_seconds: $event })" />
             </div>
           </div>
         } @else {
@@ -172,30 +173,53 @@ import { ToggleComponent } from '../../shared/components/toggle';
             <app-icon name="sparkles" [size]="15" />
             Transcrever e analisar
           </button>
-          <button
-            class="btn btn-accent btn-lg"
-            [disabled]="bridge.busy() || selectedCount === 0"
-            (click)="render.emit()">
-            <app-icon name="play" [size]="14" />
-            Renderizar {{ selectedCount > 0 ? '(' + selectedCount + ')' : '' }}
-          </button>
         </div>
         <div class="pipeline-pills">
           <span>{{ bridge.settings().whisper_model }}</span>
           <span class="pill-sep">/</span>
-          <span>{{ bridge.settings().backend === 'gemini' ? bridge.settings().gemini_model : bridge.settings().openai_model }}</span>
+          <span>{{ picker }}</span>
           <span class="pill-sep">/</span>
           <span>{{ bridge.settings().render_engine }}</span>
         </div>
       </div>
+
+      @if (bridge.projects().length) {
+        <section class="panel" style="margin-top: 22px">
+          <div class="panel-head">
+            <h2 class="panel-title">Projetos recentes</h2>
+          </div>
+          @for (p of bridge.projects(); track p.id) {
+            <div class="project-row">
+              <button class="project-open" [disabled]="!p.available || bridge.busy()" (click)="open(p)">
+                <span class="project-title">{{ p.title || p.original }}</span>
+                <span class="field-hint tabular">
+                  {{ date(p) }} · {{ p.clips }} corte(s)
+                  @if (p.rendered) {
+                    · {{ p.rendered }} renderizado(s)
+                  }
+                  @if (!p.available) {
+                    · o vídeo não está mais no computador
+                  }
+                </span>
+              </button>
+              @if (p.id !== bridge.projectId()) {
+                <button class="btn btn-ghost btn-sm" [class.btn-danger]="removing() === p.id" (click)="remove(p.id)">
+                  <app-icon name="trash" [size]="13" />
+                  {{ removing() === p.id ? 'Apagar mesmo?' : '' }}
+                </button>
+              } @else {
+                <span class="tag">Aberto</span>
+              }
+            </div>
+          }
+        </section>
+      }
     </div>
   `,
 })
-export class StudioViewComponent {
+export class SourceViewComponent {
   @Input() source = '';
   @Output() sourceChange = new EventEmitter<string>();
-  @Input() output = '';
-  @Output() outputChange = new EventEmitter<string>();
   @Input() rangeEnabled = false;
   @Output() rangeEnabledChange = new EventEmitter<boolean>();
   @Input() rangeStart = '';
@@ -208,13 +232,36 @@ export class StudioViewComponent {
   @Output() manualStartChange = new EventEmitter<string>();
   @Input() manualEnd = '';
   @Output() manualEndChange = new EventEmitter<string>();
-  @Input() selectedCount = 0;
 
   @Output() browseVideo = new EventEmitter<void>();
-  @Output() browseOutput = new EventEmitter<void>();
-  @Output() openOutput = new EventEmitter<void>();
   @Output() analyze = new EventEmitter<void>();
-  @Output() render = new EventEmitter<void>();
+  /** The project that is already open was chosen again. */
+  @Output() resume = new EventEmitter<void>();
+
+  readonly removing = signal('');
 
   constructor(public bridge: BridgeService) {}
+
+  get picker(): string {
+    const s = this.bridge.settings();
+    return { gemini: s.gemini_model, openai: s.openai_model }[s.backend] ?? 'sem IA';
+  }
+
+  date(p: ProjectSummary): string {
+    return new Date(p.updated * 1000).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  }
+
+  open(p: ProjectSummary): void {
+    if (p.id === this.bridge.projectId()) this.resume.emit();
+    else void this.bridge.openProject(p.id);
+  }
+
+  remove(id: string): void {
+    if (this.removing() !== id) {
+      this.removing.set(id);
+      return;
+    }
+    this.removing.set('');
+    void this.bridge.deleteProject(id);
+  }
 }

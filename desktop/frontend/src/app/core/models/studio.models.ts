@@ -62,7 +62,14 @@ export interface Settings {
 }
 
 export interface ClipItem {
+  id: string;
   selected: boolean;
+  /** The user chose these times: the engine must not move them. */
+  exact: boolean;
+  /** Title, times or texts changed by hand: survives a new analysis. */
+  edited: boolean;
+  /** Path of the last video rendered from this clip. */
+  rendered: string;
   start: number;
   end: number;
   title: string;
@@ -160,5 +167,26 @@ export function defaultSettings(): Settings {
       denoise: true,
       protect_highlights: true,
     },
+  };
+}
+
+export function newId(): string {
+  return crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+}
+
+export function toClipItem(c: Partial<ClipItem>): ClipItem {
+  return {
+    id: String(c.id || newId()),
+    selected: c.selected !== false,
+    exact: Boolean(c.exact),
+    edited: Boolean(c.edited),
+    rendered: String(c.rendered || ''),
+    start: Number(c.start || 0),
+    end: Number(c.end || 0),
+    title: String(c.title || ''),
+    reason: String(c.reason || ''),
+    score: Number(c.score || 0),
+    description: String(c.description || ''),
+    hashtags: Array.isArray(c.hashtags) ? c.hashtags.map(String) : [],
   };
 }

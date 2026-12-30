@@ -1,4 +1,5 @@
 import { Component, Input } from '@angular/core';
+import { BridgeService } from '../../core/services/bridge.service';
 import { IconComponent } from './icon';
 
 @Component({
@@ -33,10 +34,12 @@ import { IconComponent } from './icon';
   `,
 })
 export class TitlebarComponent {
-  @Input() section = 'Estúdio';
+  @Input() section = '';
   @Input() ready = false;
   @Input() busy = false;
   @Input() encoder = 'detectando';
+
+  constructor(private bridge: BridgeService) {}
 
   private get rt(): Record<string, () => void> | undefined {
     return (window as unknown as { runtime?: Record<string, () => void> }).runtime;
@@ -50,7 +53,9 @@ export class TitlebarComponent {
     this.rt?.['WindowToggleMaximise']?.();
   }
 
-  close(): void {
+  /** Nothing typed in the last instants is lost. */
+  async close(): Promise<void> {
+    await this.bridge.flushWork();
     this.rt?.['Quit']?.();
   }
 }

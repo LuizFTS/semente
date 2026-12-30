@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,7 +47,9 @@ def get_source(
     cache_dir: Path | None = None,
     cache_ttl_days: float = 2.0,
     use_cache: bool = True,
+    keep: Collection[str] = (),
 ) -> Source:
+    """Local file or downloaded video. ``keep``: cached videos (by stem) that never expire."""
     if not is_url(value):
         path = Path(value).expanduser()
         if not path.is_file():
@@ -60,11 +62,12 @@ def get_source(
     if videos_dir is not None:
         base = _url_cache_base(cache_dir, value)
         meta_path = base.with_suffix(".json")
-        if is_fresh(meta_path, cache_ttl_days):
+        kept = base.name in keep and meta_path.is_file()
+        if kept or is_fresh(meta_path, cache_ttl_days):
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 cached_video = Path(meta.get("path", ""))
-                if is_fresh(cached_video, cache_ttl_days):
+                if (kept and cached_video.is_file()) or is_fresh(cached_video, cache_ttl_days):
                     log(f"Vídeo em cache: {meta.get('title') or cached_video.name}")
                     if progress is not None:
                         progress(100.0, "cache")
@@ -78,7 +81,7 @@ def get_source(
             except (OSError, KeyError, ValueError):
                 pass
         videos_dir.mkdir(parents=True, exist_ok=True)
-        prune_expired(videos_dir, cache_ttl_days)
+        prune_expired(videos_dir, cache_ttl_days, keep)
 
     import yt_dlp
 

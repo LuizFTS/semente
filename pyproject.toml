@@ -52,7 +52,7 @@ include = ["engine*"]
 version = { attr = "engine.__version__" }
 
 [tool.setuptools.package-data]
-engine = ["assets/fonts/*"]
+engine = ["assets/fonts/*", "assets/models/*"]
 
 [tool.ruff]
 line-length = 110

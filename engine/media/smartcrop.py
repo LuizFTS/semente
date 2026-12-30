@@ -301,7 +301,6 @@ def detect_subject_candidates(
     min_hog_weight: float = 0.6,
 ) -> list[Detection]:
     """Detect all plausible speaker candidates (face, profile, body) rejecting slide graphics."""
-    import numpy as np
 
     sh, sw = gray.shape[:2]
     out: list[Detection] = []
@@ -354,35 +353,38 @@ def detect_subject_candidates(
 
     # 3. Standing person (only when no face/profile matched on this frame).
     if not out and hog is not None:
-        rects, weights = hog.detectMultiScale(gray, winStride=(8, 8), padding=(8, 8), scale=1.06)
-        if len(rects):
-            for (rx, ry, rw, rh), w_val in zip(rects, weights, strict=False):
-                if float(w_val) < min_hog_weight:
-                    continue
-                if rw > sw * 0.55:
-                    continue
-                # Require skin pixels in the head region to reject vertical slide frames/columns.
-                head_x = int(rx + rw * 0.2)
-                head_w = max(1, int(rw * 0.6))
-                head_h = max(1, int(rh * 0.3))
-                sr = skin_ratio(skin, head_x, int(ry), head_w, head_h)
-                has_head_skin = skin is None or sr >= min_body_skin
-                # Allow high-confidence bodies without visible head skin (preacher facing away
-                # toward the slide with dark hair); select_subject_positions validates them with
-                # motion activity / speaker anchor so static slide panels are still rejected.
-                if not has_head_skin and float(w_val) < 0.85:
-                    continue
-                base = 0.8 if has_head_skin else 0.65
-                score = base * min(2.0, float(w_val)) * (0.5 + sr)
-                out.append(
-                    Detection(
-                        x=(float(rx) + float(rw) / 2.0) / scale,
-                        kind="body",
-                        score=score,
-                        has_skin=has_head_skin,
-                    )
-                )
+        out = detect_bodies(gray, skin, hog, scale, min_body_skin, min_hog_weight)
+    return out
 
+
+def detect_bodies(
+    gray, skin, hog, scale: float, min_body_skin: float = 0.05, min_hog_weight: float = 0.6
+) -> list[Detection]:
+    """Standing people, for frames where no face is visible."""
+    sw = gray.shape[1]
+    out: list[Detection] = []
+    rects, weights = hog.detectMultiScale(gray, winStride=(8, 8), padding=(8, 8), scale=1.06)
+    for (rx, ry, rw, rh), w_val in zip(rects, weights, strict=False):
+        if float(w_val) < min_hog_weight or rw > sw * 0.55:
+            continue
+        # Require skin pixels in the head region to reject vertical slide frames/columns.
+        head = (int(rx + rw * 0.2), int(ry), max(1, int(rw * 0.6)), max(1, int(rh * 0.3)))
+        sr = skin_ratio(skin, *head)
+        has_head_skin = skin is None or sr >= min_body_skin
+        # Allow high-confidence bodies without visible head skin (preacher facing away toward the
+        # slide with dark hair); select_subject_positions validates them with motion activity /
+        # speaker anchor so static slide panels are still rejected.
+        if not has_head_skin and float(w_val) < 0.85:
+            continue
+        base = 0.8 if has_head_skin else 0.65
+        out.append(
+            Detection(
+                x=(float(rx) + float(rw) / 2.0) / scale,
+                kind="body",
+                score=base * min(2.0, float(w_val)) * (0.5 + sr),
+                has_skin=has_head_skin,
+            )
+        )
     return out
 
 
@@ -558,7 +560,7 @@ def select_subject_positions(
         strong = strong_per_frame[i]
 
         if strong:
-            def _rank_strong(d: Detection) -> float:
+            def _rank_strong(d: Detection, ref: float | None = ref) -> float:
                 base = _eff_score(d)
                 if ref is not None:
                     dist = abs(d.x - ref) / max(1.0, src_w)
