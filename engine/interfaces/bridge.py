@@ -20,14 +20,14 @@ import tempfile
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 from engine import __version__
 from engine.ai.clips import Clip, validate_clip
 from engine.core import user_settings
-from engine.core.config import Settings, grade_from_dict, subtitles_from_dict
+from engine.core.config import Settings, grade_from_dict, installed, subtitles_from_dict
 from engine.core.projects import ProjectStore, merge_clips, project_id
 from engine.core.timeparse import format_time, parse_time
 from engine.edit.plan import CaptionBlock, CaptionWord, EditPlan, new_id, regroup, remove_pauses
@@ -82,7 +82,7 @@ def settings_from_dict(raw: dict[str, Any] | None) -> Settings:
         cache_dir=Path(cache_dir).expanduser() if cache_dir else base.cache_dir,
         use_cache=bool(raw.get("use_cache", base.use_cache)),
         cache_ttl_days=max(0.0, float(raw.get("cache_ttl_days", base.cache_ttl_days))),
-        count=max(1, int(raw.get("count", base.count))),
+        min_score=min(10.0, max(0.0, float(raw.get("min_score", base.min_score)))),
         min_seconds=float(raw.get("min_seconds", base.min_seconds)),
         max_seconds=float(raw.get("max_seconds", base.max_seconds)),
         width=width,
@@ -329,6 +329,8 @@ class BridgeServer:
             clips = req.get("clips")
             if clips is not None:
                 self._project["clips"] = clips
+            if req.get("others") is not None:
+                self._project["others"] = req["others"]
             plans = self._project.setdefault("plans", {})
             plans.update(req.get("plans") or {})
             alive = {c.get("id") for c in self._project["clips"]}
@@ -514,8 +516,7 @@ class BridgeServer:
         if range_start is not None and range_end is not None and range_end <= range_start:
             raise ValueError("O fim do período da mensagem deve ser maior que o início.")
 
-        from engine.ai.heuristic import pick_clips
-        from engine.ai.llm import find_clips
+        from engine.ai.llm import grade_clips
         from engine.media.download import get_source
         from engine.media.transcribe import cache_path, engine_label, transcribe
 
@@ -573,6 +574,7 @@ class BridgeServer:
         self.log(f"Transcrição salva em: {transcript_file}")
         self._check_cancel()
 
+        others: list[Clip] = []
         if manual_range is not None:
             clip = Clip(parse_time(manual_range[0]), parse_time(manual_range[1]), title="Trecho manual")
             problems = validate_clip(clip, duration, 0, float("inf"))
@@ -584,10 +586,16 @@ class BridgeServer:
             no_ai = settings.backend == "none"
             self.status("Escolhendo trechos..." if no_ai else f"Consultando IA ({settings.llm_model})...")
             self.progress("llm", None, "Analisando a transcrição...", indeterminate=True)
-            proposals = []
             try:
-                proposals = self._cancellable(
-                    lambda: find_clips(transcript["segments"], settings, duration=duration, log=self.log)
+                proposals, others = self._cancellable(
+                    lambda: grade_clips(
+                        transcript["segments"],
+                        settings,
+                        duration=duration,
+                        log=self.log,
+                        progress=lambda pct, detail: self.progress("llm", pct, detail),
+                        cancel_event=self._cancel_event,
+                    )
                 )
             except Exception as exc:
                 self._check_cancel()
@@ -595,17 +603,25 @@ class BridgeServer:
                 message = f"A IA falhou, então os trechos foram escolhidos sem IA. Motivo: {str(exc)[:200]}"
                 self.log(message, level="warn")
                 self.emit({"type": "notice", "level": "warn", "message": message})
-                proposals = pick_clips(
-                    transcript["segments"], settings.count, settings.min_seconds, settings.max_seconds
+                proposals, others = grade_clips(
+                    transcript["segments"], replace(settings, backend="none"), duration=duration, log=self.log
                 )
+            total = len(proposals) + len(others)
             if proposals:
-                self.log(f"{len(proposals)} proposta(s) encontrada(s).")
+                self.log(f"{len(proposals)} de {total} trecho(s) com nota {settings.min_score:g} ou mais.")
+            elif others:
+                self.log(
+                    f"Nenhum dos {total} trechos chegou à nota {settings.min_score:g}. "
+                    f"A maior foi {max(c.score for c in others):g}. Veja todos em Propostas.",
+                    level="warn",
+                )
             else:
                 self.log("Nenhum trecho válido encontrado. Adicione manualmente.", level="warn")
 
         self.progress("llm", 100.0, f"Vídeo: {format_time(duration)}")
         self.status("Análise concluída")
         clips = [{**c.to_dict(), "id": new_id(), "selected": True, "exact": False} for c in proposals]
+        rejected = [{**c.to_dict(), "id": new_id(), "selected": True, "exact": False} for c in others]
         pid = project_id(source.id, range_start, range_end)
         plans: dict[str, Any] = {}
         if self._store.exists(pid):
@@ -636,6 +652,7 @@ class BridgeServer:
                 "duration": duration,
                 "transcript_file": str(transcript_file),
                 "clips": clips,
+                "others": rejected,
                 "plans": plans,
             }
             self._store.save(self._project, transcript)
@@ -661,6 +678,7 @@ class BridgeServer:
                             for seg in self._transcript["segments"]
                         ],
                         "proposals": project["clips"],
+                        "others": project.get("others") or [],
                         "plans": project.get("plans") or {},
                     },
                 }
@@ -884,6 +902,8 @@ def main() -> int:
             "version": __version__,
             "ffmpeg": has_ff,
             "encoder": detect_video_encoder("auto") if has_ff else "moviepy",
+            # Optional engines that the installer leaves out: the interface only offers what exists.
+            "optional": {"openai-whisper": installed("whisper"), "moviepy": installed("moviepy")},
         }
     )
 

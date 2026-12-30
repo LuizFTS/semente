@@ -956,7 +956,7 @@ class MiscoshortsApp:
         self.var_use_cache.set(s.use_cache)
         self.var_cache_dir.set(str(s.cache_dir))
 
-        self.var_count.set(str(s.count))
+        self.var_count.set(str(s.count or 1))
         self.var_min_s.set(f"{s.min_seconds:g}")
         self.var_max_s.set(f"{s.max_seconds:g}")
         self.var_crop.set(s.crop)

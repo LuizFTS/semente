@@ -27,9 +27,10 @@ def build_parser() -> argparse.ArgumentParser:
         "-o",
         "--output",
         default=None,
-        help="arquivo de saída; com --count N, adiciona _1, _2… (padrão: output/<título>.mp4, sem sobrescrever)",
+        help="arquivo de saída; com vários Shorts, adiciona _1, _2… (padrão: output/<título>.mp4, sem sobrescrever)",
     )
-    p.add_argument("-n", "--count", type=int, default=None, help="quantos Shorts criar (padrão: 1)")
+    p.add_argument("-n", "--count", type=int, default=None, help="criar só os N melhores, seja qual for a nota (padrão: todos que alcançarem a nota mínima)")
+    p.add_argument("--min-score", type=float, default=None, help="nota mínima dos trechos, de 0 a 10 (padrão: 8.5)")
     p.add_argument("--start", help="renderizar este trecho sem consultar a IA, ex.: 120 ou 2:00")
     p.add_argument("--end", help="fim do trecho para --start, ex.: 155 ou 2:35")
     p.add_argument("-y", "--yes", action="store_true", help="não perguntar: renderizar as propostas da IA")
@@ -126,6 +127,8 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         s.grade.preset = args.grade
     if args.count:
         s.count = max(1, args.count)
+    if args.min_score is not None:
+        s.min_score = args.min_score
     if args.min_seconds:
         s.min_seconds = args.min_seconds
     if args.max_seconds:
@@ -278,7 +281,7 @@ def run(args: argparse.Namespace) -> int:
             proposals = find_clips(result["segments"], settings, duration=duration)
             if args.yes:
                 if not proposals:
-                    print("ERRO: A IA não propôs nenhum trecho válido. Use --start/--end.")
+                    print(f"ERRO: Nenhum trecho chegou à nota {settings.min_score:g}. Use --min-score, --count ou --start/--end.")
                     return 1
                 show_proposals(proposals)
                 selected = proposals

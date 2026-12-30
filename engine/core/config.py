@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,10 @@ def _env_float(name: str, default: float) -> float:
 def _env_int(name: str, default: int) -> int:
     value = _env(name)
     return int(value) if value is not None else default
+
+
+def installed(module: str) -> bool:
+    return find_spec(module) is not None
 
 
 @dataclass
@@ -116,14 +121,16 @@ class Settings:
     # Transcription
     use_whisper_api: bool = False
     whisper_api_url: str = "http://localhost:9191/inference"
-    whisper_engine: str = "openai-whisper"
+    # faster-whisper is lighter and the only one in the installed app
+    whisper_engine: str = field(default_factory=lambda: "faster-whisper" if installed("faster_whisper") else "openai-whisper")
     whisper_model: str = "base"
     language: str | None = None
     cache_dir: Path = field(default_factory=lambda: default_cache_dir())
     use_cache: bool = True
     cache_ttl_days: float = 2.0  # keep cached videos, transcripts and LLM responses for 2 days
     # Clips and rendering
-    count: int = 1
+    min_score: float = 8.5  # only suggest clips graded at least this (0 to 10)
+    count: int = 0  # 0: every clip that reaches min_score; N: the N best ones, whatever their score
     min_seconds: float = 30
     max_seconds: float = 60
     width: int = 1080
@@ -194,11 +201,12 @@ class Settings:
             chunk_chars=int(chunk) if chunk else None,
             use_whisper_api=_env_bool("USE_WHISPER_API", False),
             whisper_api_url=_env("WHISPER_API_URL", cls.whisper_api_url),
-            whisper_engine=_env("WHISPER_ENGINE", cls.whisper_engine).lower(),
+            whisper_engine=(_env("WHISPER_ENGINE") or cls().whisper_engine).lower(),
             whisper_model=_env("WHISPER_MODEL", cls.whisper_model),
             language=_env("WHISPER_LANGUAGE"),
             cache_dir=default_cache_dir(),
             cache_ttl_days=_env_float("CACHE_TTL_DAYS", cls.cache_ttl_days),
+            min_score=_env_float("MIN_CLIP_SCORE", cls.min_score),
             crop=_env("CROP_MODE", cls.crop).lower(),
             subtitles=style,
             snap_words=_env_bool("SNAP_TO_WORDS", cls.snap_words),

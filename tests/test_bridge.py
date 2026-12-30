@@ -50,6 +50,7 @@ class Client:
 
 
 SETTINGS = {
+    "min_score": 0,
     "backend": "none",
     "min_seconds": 1,
     "max_seconds": 4,
@@ -155,7 +156,7 @@ def test_ai_failure_falls_back_to_offline_picker(client, sample_video, tmp_path,
     def offline(*_, **__):
         raise ConnectionError("servidor desligado")
 
-    monkeypatch.setattr("engine.ai.llm.find_clips", offline)
+    monkeypatch.setattr("engine.ai.llm.make_backend", offline)
     client.send("analyze", source=str(sample_video), output_dir=str(tmp_path / "o"), settings={**SETTINGS, "backend": "openai"})
     assert "servidor desligado" in client.wait("notice")["message"]
     assert client.wait("analyzed")["data"]["proposals"]
@@ -190,3 +191,14 @@ def test_reanalysis_keeps_manual_work():
 
 def test_module_exposes_main():
     assert callable(bridge_module.main)
+
+
+def test_clips_below_the_minimum_are_kept_apart_until_added(client, sample_video, tmp_path):
+    client.send("analyze", source=str(sample_video), output_dir=str(tmp_path / "o"), settings={**SETTINGS, "min_score": 10})
+    data = client.wait("analyzed")["data"]
+    assert data["proposals"] == [] and data["others"]
+    clip = data["others"][0]
+    client.ask("save_work", project=data["project"], clips=[clip], others=[], plans={})
+    client.send("open_project", project=data["project"])
+    again = client.wait("analyzed")["data"]
+    assert again["others"] == [] and again["proposals"][0]["criteria"] == clip["criteria"]

@@ -1,12 +1,20 @@
+import os
 import shutil
 import subprocess
 
 import pytest
 
+# Whatever the developer configured in .env or in the shell must not change the results.
+_CONFIG = ("CEREBRO_", "GEMINI_", "GOOGLE_API_KEY", "OPENAI_", "WHISPER_", "USE_WHISPER_API", "SUBTITLE_", "VIDEO_")
+
 
 @pytest.fixture(autouse=True)
-def _isolated_dirs(tmp_path, monkeypatch):
+def _isolated(tmp_path, monkeypatch):
     """Tests never touch the user's real projects, settings and cache (using it also expires old files)."""
+    monkeypatch.setattr("engine.core.config._load_dotenv", lambda: None)
+    for name in list(os.environ):
+        if name.startswith(_CONFIG):
+            monkeypatch.delenv(name)
     monkeypatch.setenv("SEMENTE_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("SEMENTE_CACHE_DIR", str(tmp_path / "cache"))
 

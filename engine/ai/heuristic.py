@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from engine.ai.clips import Clip, select_best
+from engine.ai.clips import Clip, final_score, select_best
 from engine.render.captions import Word, segment_words
 
 _END = re.compile(r"[.!?…]+[\"'”’)]*$")
@@ -72,54 +72,86 @@ def _tokens(text: str) -> list[str]:
     return re.findall(r"[^\W\d_]+", text.lower())
 
 
-def _score(window: list[Sentence], before: float, after: float, target: float) -> tuple[float, list[str]]:
+def _grade(window: list[Sentence], before: float, after: float) -> tuple[dict[str, float], list[str]]:
+    """Grades from 0 to 10 for what can be measured without understanding the text."""
     first, last = window[0], window[-1]
     duration = last.end - first.start
     opening = _tokens(first.text)
     words = [t for s in window for t in _tokens(s.text)]
-    score, reasons = 4.0, []
+    reasons = []
 
-    if "?" in first.text:
-        score += 1.6
+    hook = 4.0
+    if first.text.rstrip().endswith("?") and opening[-1:] != ["né"]:
+        hook += 3.5
         reasons.append("abre com uma pergunta")
     elif opening and opening[0] in _HOOK_START:
-        score += 0.9
+        hook += 2.0
         reasons.append("abertura direta")
     if opening and opening[0] in _WEAK_START:
-        score -= 1.4
+        hook -= 3.0
     if 3 <= len(opening) <= 14:
-        score += 0.5
+        hook += 1.0
     if before >= 0.6:
-        score += 0.6
+        hook += 1.0
+
+    complete = 7.0 if last.closed else 3.0
+    if before >= 0.6:
+        complete += 1.0
         reasons.append("começa depois de uma pausa")
     if last.closed:
-        score += 0.8
         reasons.append("termina com a frase completa")
-    else:
-        score -= 1.5
     if after >= 0.6:
-        score += 0.6
+        complete += 1.0
+    if opening and opening[0] in _WEAK_START:
+        complete -= 2.0
 
     strong = sum(1 for t in words if t in _STRONG) / max(1, len(words))
-    score += min(1.4, strong * 18)
     if strong >= 0.05:
         reasons.append("palavras de peso")
-
     spoken = sum(w.end - w.start for s in window for w in s.words) / max(0.1, duration)
-    score += (min(1.0, spoken) - 0.7) * 3
     if spoken >= 0.85:
         reasons.append("fala contínua")
-    score -= abs(duration - target) / max(1.0, target) * 0.8
-    return score, reasons
+    grades = {"hook": hook, "complete": complete, "message": 4.5 + strong * 50, "clarity": spoken * 9.5}
+    return {k: round(min(10.0, max(0.0, v)), 1) for k, v in grades.items()}, reasons
 
 
-def pick_clips(segments: list[dict], count: int, min_seconds: float, max_seconds: float) -> list[Clip]:
-    """Up to ``count`` non-overlapping clips made of whole sentences, best first."""
+def _rank(grades: dict[str, float], duration: float, target: float) -> float:
+    return final_score(grades) - abs(duration - target) / max(1.0, target) * 0.8
+
+
+def fit_duration(clip: Clip, sentences: list[Sentence], min_seconds: float, max_seconds: float) -> bool:
+    """Move the end to the best sentence ending within the limits, keeping the opening.
+
+    Small models pick good moments but miscount seconds. Returns False when no ending fits.
+    """
+    i = next((i for i, s in enumerate(sentences) if s.start >= clip.start - 0.5), None)
+    if i is None or clip.end <= clip.start or sentences[i].start >= clip.end:
+        return False
+    best: tuple[float, float] | None = None
+    for j in range(i, len(sentences)):
+        duration = sentences[j].end - clip.start
+        if duration > max_seconds:
+            break
+        if duration < min_seconds:
+            continue
+        after = sentences[j + 1].start - sentences[j].end if j + 1 < len(sentences) else 2.0
+        score = _rank(_grade(sentences[i : j + 1], 0.0, after)[0], duration, (min_seconds + max_seconds) / 2)
+        if best is None or score > best[0]:
+            best = score, sentences[j].end
+    if best is None:
+        return False
+    clip.end = best[1]
+    return True
+
+
+def pick_clips(segments: list[dict], count: int | None, min_seconds: float, max_seconds: float) -> list[Clip]:
+    """Non-overlapping clips made of whole sentences, graded, best first. ``count``: only that many."""
     sentences = split_sentences(segments)
     target = (min_seconds + max_seconds) / 2
     found: list[Clip] = []
     for i, first in enumerate(sentences):
         best: Clip | None = None
+        best_rank = 0.0
         before = first.start - sentences[i - 1].end if i else 2.0
         for j in range(i, len(sentences)):
             duration = sentences[j].end - first.start
@@ -128,16 +160,15 @@ def pick_clips(segments: list[dict], count: int, min_seconds: float, max_seconds
             if duration < min_seconds:
                 continue
             after = sentences[j + 1].start - sentences[j].end if j + 1 < len(sentences) else 2.0
-            score, reasons = _score(sentences[i : j + 1], before, after, target)
-            if best is None or score > best.score:
-                best = Clip(first.start, sentences[j].end, title=_title(first.text), score=score)
+            grades, reasons = _grade(sentences[i : j + 1], before, after)
+            rank = _rank(grades, duration, target)
+            if best is None or rank > best_rank:
+                best_rank = rank
+                best = Clip(first.start, sentences[j].end, title=_title(first.text), score=final_score(grades), criteria=grades)
                 best.reason = "Escolhido sem IA: " + ", ".join(reasons or ["frases completas"]) + "."
         if best is not None:
             found.append(best)
-    chosen = select_best(found, count)
-    for clip in chosen:
-        clip.score = round(min(10.0, max(1.0, clip.score)), 1)
-    return chosen
+    return select_best(found, count)
 
 
 def _title(text: str, limit: int = 60) -> str:
