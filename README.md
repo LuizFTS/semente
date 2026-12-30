@@ -460,7 +460,7 @@ O que já foi feito e o que vem depois está em [docs/ROADMAP.md](docs/ROADMAP.m
 
 ## Créditos e licença
 
-O motor base evoluiu a partir do projeto original open source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) de **Joaquín Ruiz**.
+Desenvolvido por **Luiz Tosta**. O motor base evoluiu a partir do projeto original open source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) de **Joaquín Ruiz**.
 
 Distribuído sob [licença MIT](LICENSE). Componentes de terceiros mantêm as próprias licenças:
 - Fonte Anton: [SIL Open Font License](engine/assets/fonts/OFL.txt).

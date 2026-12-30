@@ -9,7 +9,7 @@ description = "Turn long YouTube videos into viral Shorts with AI: Whisper + Gem
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Joaquín Ruiz" }]
+authors = [{ name = "Luiz Tosta" }]
 requires-python = ">=3.10"
 keywords = ["youtube", "shorts", "whisper", "gemini", "ollama", "moviepy", "video", "subtitles"]
 classifiers = [
@@ -41,9 +41,8 @@ semente = "engine.interfaces.cli:main"
 semente-gui = "engine.interfaces.tk_gui:main"
 
 [project.urls]
-Homepage = "https://github.com/JoaquinRuiz/miscoshorts-ai"
-Tutorial = "https://youtu.be/zukJLVUwMxA"
-Issues = "https://github.com/JoaquinRuiz/miscoshorts-ai/issues"
+Homepage = "https://github.com/LuizFTS/semente"
+Issues = "https://github.com/LuizFTS/semente/issues"
 
 [tool.setuptools.packages.find]
 include = ["engine*"]

@@ -462,7 +462,7 @@ What is done and what comes next is in [docs/ROADMAP.md](docs/ROADMAP.md) (in Po
 
 ## Credits and License
 
-The core engine evolved from the open-source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) project by **Joaquín Ruiz**.
+Developed by **Luiz Tosta**. The core engine evolved from the open-source [miscoshorts-ai](https://github.com/JoaquinRuiz/miscoshorts-ai) project by **Joaquín Ruiz**.
 
 Licensed under the [MIT License](LICENSE). Third-party components keep their own licenses:
 - Anton font: [SIL Open Font License](engine/assets/fonts/OFL.txt).
