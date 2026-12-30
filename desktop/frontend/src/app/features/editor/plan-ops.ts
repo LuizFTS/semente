@@ -1,0 +1,298 @@
+import type { CaptionBlock, Cut, EditPlan, Framing, Keyframe, PlanWarning } from '../../core/models/plan.models';
+import type { VideoGrade } from '../../core/models/studio.models';
+
+export const MIN_CUT = 0.1;
+/** Shortest clip that dragging the edges can produce. */
+export const MIN_CLIP = 1;
+export const DYNAMIC_ZOOM = 0.06;
+export const MAX_ZOOM = 3;
+/** A manual position replaces the automatic ones this close to it. */
+const MANUAL_REACH = 1;
+
+export const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
+export const ms = (v: number): number => Math.round(v * 1000) / 1000;
+
+// --- Cuts -------------------------------------------------------------------------------------
+
+export function cutsDuration(cuts: Cut[]): number {
+  return cuts.reduce((sum, c) => sum + c.end - c.start, 0);
+}
+
+export function clipStart(cuts: Cut[]): number {
+  return cuts[0].start;
+}
+
+export function clipEnd(cuts: Cut[]): number {
+  return cuts[cuts.length - 1].end;
+}
+
+/** Output time of a source time; removed moments map to the join. */
+export function toOutput(cuts: Cut[], t: number): number {
+  let out = 0;
+  for (const c of cuts) {
+    if (t < c.start) return out;
+    if (t <= c.end) return out + t - c.start;
+    out += c.end - c.start;
+  }
+  return out;
+}
+
+/** Closest moment at or after `t` that is part of the clip, or null past the end. */
+export function nextPlayable(cuts: Cut[], t: number): number | null {
+  for (const c of cuts) {
+    if (t < c.start) return c.start;
+    if (t < c.end) return t;
+  }
+  return null;
+}
+
+/** Take [start, end] out of the clip. Returns the same array if nothing would remain. */
+export function removeRange(cuts: Cut[], start: number, end: number): Cut[] {
+  const out: Cut[] = [];
+  for (const c of cuts) {
+    if (end <= c.start || start >= c.end) {
+      out.push({ ...c });
+      continue;
+    }
+    out.push({ start: c.start, end: ms(Math.min(c.end, start)) });
+    out.push({ start: ms(Math.max(c.start, end)), end: c.end });
+  }
+  const kept = out.filter((c) => c.end - c.start >= MIN_CUT);
+  return kept.length ? kept : cuts;
+}
+
+/** Bring back what was removed between cut `index` and the next one. */
+export function restoreGap(cuts: Cut[], index: number): Cut[] {
+  if (index < 0 || index >= cuts.length - 1) return cuts;
+  return [
+    ...cuts.slice(0, index),
+    { start: cuts[index].start, end: cuts[index + 1].end },
+    ...cuts.slice(index + 2),
+  ];
+}
+
+/** Warnings about moments that are still in the clip. */
+export function openWarnings(plan: EditPlan): PlanWarning[] {
+  return plan.warnings.filter((w) => plan.cuts.some((c) => w.end > c.start + 0.1 && w.start < c.end - 0.1));
+}
+
+export function trimStart(cuts: Cut[], t: number): Cut[] {
+  const start = ms(clamp(t, 0, clipEnd(cuts) - MIN_CLIP));
+  const kept = cuts.filter((c) => c.end - start >= MIN_CUT);
+  if (!kept.length) return cuts;
+  return [{ start: start < cuts[0].start ? start : Math.max(start, kept[0].start), end: kept[0].end }, ...kept.slice(1)];
+}
+
+export function trimEnd(cuts: Cut[], t: number, duration: number): Cut[] {
+  const end = ms(clamp(t, clipStart(cuts) + MIN_CLIP, duration || Infinity));
+  const kept = cuts.filter((c) => end - c.start >= MIN_CUT);
+  if (!kept.length) return cuts;
+  const last = kept[kept.length - 1];
+  return [...kept.slice(0, -1), { start: last.start, end: end > clipEnd(cuts) ? end : Math.min(end, last.end) }];
+}
+
+/** Snap to the nearest target within `reach` seconds. */
+export function snap(t: number, targets: number[], reach: number): number {
+  let best = t;
+  let distance = reach;
+  for (const target of targets) {
+    const d = Math.abs(target - t);
+    if (d < distance) {
+      distance = d;
+      best = target;
+    }
+  }
+  return best;
+}
+
+// --- Framing ----------------------------------------------------------------------------------
+
+export function framePosition(framing: Framing, t: number): { x: number; y: number } {
+  const kfs = framing.keyframes;
+  if (framing.mode === 'fixed' || !kfs.length) return { x: framing.x, y: framing.y };
+  if (t <= kfs[0].t) return { x: kfs[0].x, y: kfs[0].y };
+  for (let i = 1; i < kfs.length; i++) {
+    const a = kfs[i - 1];
+    const b = kfs[i];
+    if (t <= b.t) {
+      const p = (t - a.t) / Math.max(1e-6, b.t - a.t);
+      return { x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p };
+    }
+  }
+  const last = kfs[kfs.length - 1];
+  return { x: last.x, y: last.y };
+}
+
+/** Put the frame at (x, y) at time `t`: the whole clip when fixed, a manual keyframe when following. */
+export function placeFrame(framing: Framing, t: number, x: number, y: number): Framing {
+  const point = { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
+  if (framing.mode === 'fixed') return { ...framing, ...point };
+  const near = (k: Keyframe): boolean =>
+    k.origin === 'manual' ? Math.abs(k.t - t) < 0.15 : Math.abs(k.t - t) < MANUAL_REACH;
+  const keyframes: Keyframe[] = [
+    ...framing.keyframes.filter((k) => !near(k)),
+    { t: ms(t), ...point, origin: 'manual' as const },
+  ].sort((a, b) => a.t - b.t);
+  return { ...framing, keyframes };
+}
+
+/** New automatic framing that still respects the positions placed by hand. */
+export function keepManual(auto: Framing, old: Framing): Framing {
+  const manual = old.keyframes.filter((k) => k.origin === 'manual');
+  const keyframes = [
+    ...auto.keyframes.filter((k) => manual.every((m) => Math.abs(m.t - k.t) >= MANUAL_REACH)),
+    ...manual,
+  ].sort((a, b) => a.t - b.t);
+  return { ...auto, keyframes, zoom: old.zoom, dynamic_zoom: old.dynamic_zoom };
+}
+
+/** The clip grew past the part of the video where the speaker was already located. */
+export function outgrewFraming(framing: Framing, cuts: Cut[]): boolean {
+  const kfs = framing.keyframes;
+  if (framing.mode === 'fixed' || !kfs.length) return false;
+  return clipStart(cuts) < kfs[0].t - 0.5 || clipEnd(cuts) > kfs[kfs.length - 1].t + 0.5;
+}
+
+export interface CropBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Region of the source shown at time `t`, in source pixels. Same math as the renderer. */
+export function cropBox(
+  framing: Framing,
+  t: number,
+  source: { width: number; height: number },
+  target: { width: number; height: number }
+): CropBox {
+  const ratio = target.width / target.height;
+  const wide = source.width / source.height > ratio;
+  const baseW = wide ? source.height * ratio : source.width;
+  const baseH = wide ? source.height : source.width / ratio;
+  const zoom = Math.max(1, framing.zoom);
+  const w = baseW / zoom;
+  const h = baseH / zoom;
+  const { x, y } = framePosition(framing, t);
+  return {
+    x: clamp(x * source.width - w / 2, 0, source.width - w),
+    y: clamp(y * source.height - h / 2, 0, source.height - h),
+    w,
+    h,
+  };
+}
+
+// --- Captions ---------------------------------------------------------------------------------
+
+export const blockStart = (b: CaptionBlock): number => b.words[0].t0;
+export const blockEnd = (b: CaptionBlock): number => b.words[b.words.length - 1].t1;
+export const blockText = (b: CaptionBlock): string => b.words.map((w) => w.text).join(' ');
+
+export function blocksInClip(blocks: CaptionBlock[], cuts: Cut[]): CaptionBlock[] {
+  return blocks.filter((b) => cuts.some((c) => blockEnd(b) > c.start + 0.05 && blockStart(b) < c.end - 0.05));
+}
+
+const MIN_WORD = 0.08;
+const minLength = (b: CaptionBlock): number => MIN_WORD * b.words.length;
+
+/** Stretch or shrink a block, words included, to [start, end]. */
+function fitBlock(b: CaptionBlock, start: number, end: number): CaptionBlock {
+  const from = blockStart(b);
+  const scale = (end - start) / Math.max(1e-6, blockEnd(b) - from);
+  const map = (t: number): number => ms(start + (t - from) * scale);
+  return { ...b, words: b.words.map((w) => ({ ...w, t0: map(w.t0), t1: map(w.t1) })) };
+}
+
+/** How far a block can reach on each side: its neighbours give way until they are too short to read. */
+function reach(blocks: CaptionBlock[], i: number): { lo: number; hi: number } {
+  const [prev, next] = [blocks[i - 1], blocks[i + 1]];
+  return {
+    lo: Math.min(blockStart(blocks[i]), prev ? blockStart(prev) + minLength(prev) : 0),
+    hi: Math.max(blockEnd(blocks[i]), next ? blockEnd(next) - minLength(next) : Infinity),
+  };
+}
+
+function placeBlock(blocks: CaptionBlock[], index: number, start: number, end: number): CaptionBlock[] {
+  return blocks.map((b, i) => {
+    if (i === index) return fitBlock(b, start, end);
+    if (i === index - 1 && blockEnd(b) > start) return fitBlock(b, blockStart(b), start);
+    if (i === index + 1 && blockStart(b) < end) return fitBlock(b, end, blockEnd(b));
+    return b;
+  });
+}
+
+export function moveBlock(blocks: CaptionBlock[], id: string, delta: number): CaptionBlock[] {
+  const index = blocks.findIndex((b) => b.id === id);
+  if (index < 0) return blocks;
+  const { lo, hi } = reach(blocks, index);
+  const [from, to] = [blockStart(blocks[index]), blockEnd(blocks[index])];
+  const d = clamp(delta, lo - from, hi - to);
+  return placeBlock(blocks, index, from + d, to + d);
+}
+
+/** Move one edge of a block, stretching its words proportionally. */
+export function resizeBlock(blocks: CaptionBlock[], id: string, edge: 'start' | 'end', t: number): CaptionBlock[] {
+  const index = blocks.findIndex((b) => b.id === id);
+  if (index < 0) return blocks;
+  const { lo, hi } = reach(blocks, index);
+  const b = blocks[index];
+  const [from, to] = [blockStart(b), blockEnd(b)];
+  const min = Math.min(minLength(b), to - from);
+  return edge === 'start'
+    ? placeBlock(blocks, index, clamp(t, lo, to - min), to)
+    : placeBlock(blocks, index, from, clamp(t, from + min, hi));
+}
+
+export function splitBlock(blocks: CaptionBlock[], id: string, newId: string, at?: number): CaptionBlock[] {
+  return blocks.flatMap((b) => {
+    if (b.id !== id || b.words.length < 2) return [b];
+    const cut = clamp(at ?? Math.ceil(b.words.length / 2), 1, b.words.length - 1);
+    return [
+      { ...b, words: b.words.slice(0, cut) },
+      { ...b, id: newId, words: b.words.slice(cut) },
+    ];
+  });
+}
+
+export function mergeWithNext(blocks: CaptionBlock[], id: string): CaptionBlock[] {
+  const i = blocks.findIndex((b) => b.id === id);
+  if (i < 0 || i === blocks.length - 1) return blocks;
+  const merged = { ...blocks[i], words: [...blocks[i].words, ...blocks[i + 1].words] };
+  return [...blocks.slice(0, i), merged, ...blocks.slice(i + 2)];
+}
+
+// --- Color preview ----------------------------------------------------------------------------
+
+const HIGHLIGHT_CURVE: [number, number][] = [
+  [0, 0],
+  [0.25, 0.26],
+  [0.55, 0.56],
+  [0.8, 0.78],
+  [1, 0.95],
+];
+
+function curve(v: number): number {
+  for (let i = 1; i < HIGHLIGHT_CURVE.length; i++) {
+    const [x0, y0] = HIGHLIGHT_CURVE[i - 1];
+    const [x1, y1] = HIGHLIGHT_CURVE[i];
+    if (v <= x1) return y0 + ((v - x0) / (x1 - x0)) * (y1 - y0);
+  }
+  return HIGHLIGHT_CURVE[HIGHLIGHT_CURVE.length - 1][1];
+}
+
+/** SVG filter values that approximate FFmpeg's grade (curves, eq and colorbalance). */
+export function gradePreview(g: VideoGrade): { r: string; g: string; b: string; saturation: number } {
+  const steps = 32;
+  const table = (shift: number): string =>
+    Array.from({ length: steps + 1 }, (_, i) => {
+      let v = i / steps;
+      if (g.protect_highlights) v = curve(v);
+      v = clamp((v - 0.5) * g.contrast + 0.5 + g.brightness, 0, 1);
+      v = Math.pow(v, 1 / Math.max(0.1, g.gamma));
+      // colorbalance acts on shadows and midtones, fading out towards the highlights
+      v += shift * (1 - v) * 0.75;
+      return clamp(v, 0, 1).toFixed(4);
+    }).join(' ');
+  return { r: table(g.warmth), g: table(0), b: table(-g.warmth), saturation: g.saturation };
+}

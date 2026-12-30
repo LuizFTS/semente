@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
+import unicodedata
 from pathlib import Path
 
 from engine import __version__
@@ -24,10 +26,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "-o",
         "--output",
-        default="short_con_subs.mp4",
-        help="arquivo de saída; com --count N, adiciona _1, _2… (padrão: %(default)s)",
+        default=None,
+        help="arquivo de saída; com vários Shorts, adiciona _1, _2… (padrão: output/<título>.mp4, sem sobrescrever)",
     )
-    p.add_argument("-n", "--count", type=int, default=None, help="quantos Shorts criar (padrão: 1)")
+    p.add_argument("-n", "--count", type=int, default=None, help="criar só os N melhores, seja qual for a nota (padrão: todos que alcançarem a nota mínima)")
+    p.add_argument("--min-score", type=float, default=None, help="nota mínima dos trechos, de 0 a 10 (padrão: 8.5)")
     p.add_argument("--start", help="renderizar este trecho sem consultar a IA, ex.: 120 ou 2:00")
     p.add_argument("--end", help="fim do trecho para --start, ex.: 155 ou 2:35")
     p.add_argument("-y", "--yes", action="store_true", help="não perguntar: renderizar as propostas da IA")
@@ -35,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-seconds", type=float, default=None, help="duração máxima do Short (padrão: 60)")
 
     ai = p.add_argument_group("IA")
-    ai.add_argument("--backend", choices=["gemini", "openai"], help="backend de LLM (env CEREBRO_BACKEND)")
+    ai.add_argument("--backend", choices=["gemini", "openai", "none"], help="backend de LLM; none = sem IA (env CEREBRO_BACKEND)")
     ai.add_argument("--model", help="modelo de LLM (env GEMINI_MODEL / OPENAI_MODEL)")
     ai.add_argument(
         "--chunk-chars",
@@ -124,6 +127,8 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         s.grade.preset = args.grade
     if args.count:
         s.count = max(1, args.count)
+    if args.min_score is not None:
+        s.min_score = args.min_score
     if args.min_seconds:
         s.min_seconds = args.min_seconds
     if args.max_seconds:
@@ -190,6 +195,23 @@ def choose(clips: list[Clip], duration: float) -> list[Clip]:
             print(f"   Não entendi ({exc}). Tente novamente.")
 
 
+def slugify(text: str, fallback: str = "corte") -> str:
+    """Safe, readable file name from a title."""
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    if len(slug) > 60:
+        slug = slug[:60].rsplit("-", 1)[0]
+    return slug or fallback
+
+
+def unique_path(folder: Path, name: str, suffix: str = ".mp4") -> Path:
+    """First free name: a render never overwrites an existing file."""
+    path, n = folder / f"{name}{suffix}", 2
+    while path.exists():
+        path, n = folder / f"{name}-{n}{suffix}", n + 1
+    return path
+
+
 def output_paths(output: Path, n: int) -> list[Path]:
     if n == 1:
         return [output]
@@ -207,10 +229,10 @@ def run(args: argparse.Namespace) -> int:
         raise SystemExit("--start e --end devem ser usados juntos")
 
     # Import the heavy modules only once the arguments are valid.
-    from engine.media.download import get_source
-    from engine.render.ffmpeg_render import ffmpeg_available, probe_video, render_clip_ffmpeg
     from engine.ai.llm import find_clips
+    from engine.media.download import get_source
     from engine.media.transcribe import transcribe
+    from engine.render.ffmpeg_render import ffmpeg_available, probe_video, render_clip_ffmpeg
 
     use_ffmpeg = settings.render_engine == "ffmpeg" and ffmpeg_available()
     range_start = parse_time(args.range_start) if args.range_start else None
@@ -218,7 +240,8 @@ def run(args: argparse.Namespace) -> int:
     if range_start is not None and range_end is not None and range_end <= range_start:
         raise SystemExit("--range-end deve ser maior que --range-start")
 
-    output = Path(args.output)
+    output = Path(args.output) if args.output else None
+    folder = output.parent if output else Path("output")
     source = get_source(
         args.source,
         cache_dir=settings.cache_dir,
@@ -248,9 +271,9 @@ def run(args: argparse.Namespace) -> int:
             )
 
         result = transcribe(source.path, source.id, settings, start=range_start, end=range_end)
-        transcript_file = output.parent / "transcripcion_completa.txt"
+        transcript_file = folder / f"{slugify(source.title, 'video')}-transcricao.txt"
         transcript_file.parent.mkdir(parents=True, exist_ok=True)
-        transcript_file.write_text(f"URL: {args.source}\n{result['text']}\n", encoding="utf-8")
+        transcript_file.write_text(f"Origem: {args.source}\n{result['text']}\n", encoding="utf-8")
 
         if args.start:
             selected = [manual_clip(args.start, args.end, duration)]
@@ -258,7 +281,7 @@ def run(args: argparse.Namespace) -> int:
             proposals = find_clips(result["segments"], settings, duration=duration)
             if args.yes:
                 if not proposals:
-                    print("ERRO: A IA não propôs nenhum trecho válido. Use --start/--end.")
+                    print(f"ERRO: Nenhum trecho chegou à nota {settings.min_score:g}. Use --min-score, --count ou --start/--end.")
                     return 1
                 show_proposals(proposals)
                 selected = proposals
@@ -270,12 +293,13 @@ def run(args: argparse.Namespace) -> int:
                 print("Cancelado.")
                 return 0
 
-        paths = output_paths(output, len(selected))
         if not use_ffmpeg and video is None:
             from moviepy import VideoFileClip
 
             video = VideoFileClip(str(source.path))
-        for clip, path in zip(selected, paths, strict=True):
+        explicit = output_paths(output, len(selected)) if output else [None] * len(selected)
+        for clip, chosen in zip(selected, explicit, strict=True):
+            path = chosen or unique_path(folder, slugify(clip.title))
             print(f"\nRenderizando o Short {format_time(clip.start)} → {format_time(clip.end)} em {path}...")
             if use_ffmpeg:
                 render_clip_ffmpeg(source.path, clip, result["segments"], path, settings)

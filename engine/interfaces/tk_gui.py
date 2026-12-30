@@ -14,10 +14,10 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
 
 from engine import __version__
-from engine.interfaces.cli import output_paths, write_metadata
 from engine.ai.clips import Clip, validate_clip
 from engine.core.config import Settings, SubtitleStyle
 from engine.core.timeparse import format_time, parse_time
+from engine.interfaces.cli import output_paths, write_metadata
 
 # Palette: calm slate light theme that renders cleanly with ttk "clam" on Windows/macOS/Linux.
 BG = "#F4F6F9"
@@ -956,7 +956,7 @@ class MiscoshortsApp:
         self.var_use_cache.set(s.use_cache)
         self.var_cache_dir.set(str(s.cache_dir))
 
-        self.var_count.set(str(s.count))
+        self.var_count.set(str(s.count or 1))
         self.var_min_s.set(f"{s.min_seconds:g}")
         self.var_max_s.set(f"{s.max_seconds:g}")
         self.var_crop.set(s.crop)
@@ -1409,8 +1409,8 @@ class MiscoshortsApp:
         source = None
         video = None
         try:
-            from engine.media.download import get_source
             from engine.ai.llm import find_clips, format_transcript
+            from engine.media.download import get_source
             from engine.media.transcribe import engine_label, transcribe
 
             self._emit_status("Obtendo vídeo...")

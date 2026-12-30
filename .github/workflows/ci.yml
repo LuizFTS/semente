@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call: # release.yml runs it for every commit on main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Windows because it is the platform the desktop app targets.
+jobs:
+  engine:
+    name: Engine (Python)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install FFmpeg
+        run: choco install ffmpeg --no-progress -y
+      - name: Install the engine
+        run: pip install -e ".[dev,smartcrop]"
+      - run: ruff check engine tests installer
+      - run: pytest
+
+  desktop:
+    name: Desktop (Angular + Go)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - name: Test and build the frontend
+        working-directory: desktop/frontend
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+      - name: Check and test the Go app # embeds the frontend built above
+        working-directory: desktop
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test ./...

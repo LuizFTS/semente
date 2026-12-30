@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
+from typing import Any
 
 
 def _load_dotenv() -> None:
@@ -37,6 +39,10 @@ def _env_int(name: str, default: int) -> int:
     return int(value) if value is not None else default
 
 
+def installed(module: str) -> bool:
+    return find_spec(module) is not None
+
+
 @dataclass
 class SubtitleStyle:
     font: str | None = None  # path or font name; None = bundled Anton, then system fonts
@@ -66,10 +72,45 @@ class VideoGrade:
     protect_highlights: bool = True
 
 
+def subtitles_from_dict(raw: dict[str, Any] | None, base: SubtitleStyle | None = None) -> SubtitleStyle:
+    """Subtitle style from UI/JSON data; anything missing comes from ``base``."""
+    raw, base = raw or {}, base or SubtitleStyle()
+    return SubtitleStyle(
+        font=(raw.get("font") or None) if "font" in raw else base.font,
+        size=float(raw.get("size", base.size)),
+        color=str(raw.get("color", base.color) or "white"),
+        highlight=str(raw.get("highlight", base.highlight) or "#FFD400"),
+        stroke_color=str(raw.get("stroke_color", base.stroke_color) or "black"),
+        stroke=float(raw.get("stroke", base.stroke)),
+        position=float(raw.get("position", base.position)),
+        max_words=max(1, int(raw.get("max_words", base.max_words))),
+        uppercase=bool(raw.get("uppercase", base.uppercase)),
+        animate=bool(raw.get("animate", base.animate)),
+        shadow=bool(raw.get("shadow", base.shadow)),
+        pill=bool(raw.get("pill", base.pill)),
+    )
+
+
+def grade_from_dict(raw: dict[str, Any] | None, base: VideoGrade | None = None) -> VideoGrade:
+    """Color grade from UI/JSON data; anything missing comes from ``base``."""
+    raw, base = raw or {}, base or VideoGrade()
+    return VideoGrade(
+        preset=str(raw.get("preset", base.preset)).strip().lower() or "clean",
+        brightness=float(raw.get("brightness", base.brightness)),
+        contrast=float(raw.get("contrast", base.contrast)),
+        saturation=float(raw.get("saturation", base.saturation)),
+        gamma=float(raw.get("gamma", base.gamma)),
+        sharpness=float(raw.get("sharpness", base.sharpness)),
+        warmth=float(raw.get("warmth", base.warmth)),
+        denoise=bool(raw.get("denoise", base.denoise)),
+        protect_highlights=bool(raw.get("protect_highlights", base.protect_highlights)),
+    )
+
+
 @dataclass
 class Settings:
     # LLM
-    backend: str = "gemini"
+    backend: str = "gemini"  # gemini | openai (any compatible server, e.g. a local one) | none
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash"
     openai_base_url: str = "http://localhost:11434/v1"
@@ -80,14 +121,16 @@ class Settings:
     # Transcription
     use_whisper_api: bool = False
     whisper_api_url: str = "http://localhost:9191/inference"
-    whisper_engine: str = "openai-whisper"
+    # faster-whisper is lighter and the only one in the installed app
+    whisper_engine: str = field(default_factory=lambda: "faster-whisper" if installed("faster_whisper") else "openai-whisper")
     whisper_model: str = "base"
     language: str | None = None
-    cache_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "miscoshorts")
+    cache_dir: Path = field(default_factory=lambda: default_cache_dir())
     use_cache: bool = True
     cache_ttl_days: float = 2.0  # keep cached videos, transcripts and LLM responses for 2 days
     # Clips and rendering
-    count: int = 1
+    min_score: float = 8.5  # only suggest clips graded at least this (0 to 10)
+    count: int = 0  # 0: every clip that reaches min_score; N: the N best ones, whatever their score
     min_seconds: float = 30
     max_seconds: float = 60
     width: int = 1080
@@ -109,6 +152,8 @@ class Settings:
 
     @property
     def llm_model(self) -> str:
+        if self.backend == "none":
+            return "sem IA"
         return self.gemini_model if self.backend == "gemini" else self.openai_model
 
     @property
@@ -134,7 +179,6 @@ class Settings:
             shadow=_env_bool("SUBTITLE_SHADOW", SubtitleStyle.shadow),
             pill=_env_bool("SUBTITLE_PILL", SubtitleStyle.pill),
         )
-        cache_dir = _env("SEMENTE_CACHE_DIR") or _env("MISCOSHORTS_CACHE_DIR")
         chunk = _env("MAX_TRANSCRIPT_CHARS")
         grade = VideoGrade(
             preset=_env("VIDEO_GRADE_PRESET", VideoGrade.preset).lower(),
@@ -157,11 +201,12 @@ class Settings:
             chunk_chars=int(chunk) if chunk else None,
             use_whisper_api=_env_bool("USE_WHISPER_API", False),
             whisper_api_url=_env("WHISPER_API_URL", cls.whisper_api_url),
-            whisper_engine=_env("WHISPER_ENGINE", cls.whisper_engine).lower(),
+            whisper_engine=(_env("WHISPER_ENGINE") or cls().whisper_engine).lower(),
             whisper_model=_env("WHISPER_MODEL", cls.whisper_model),
             language=_env("WHISPER_LANGUAGE"),
-            cache_dir=Path(cache_dir).expanduser() if cache_dir else Path.home() / ".cache" / "miscoshorts",
+            cache_dir=default_cache_dir(),
             cache_ttl_days=_env_float("CACHE_TTL_DAYS", cls.cache_ttl_days),
+            min_score=_env_float("MIN_CLIP_SCORE", cls.min_score),
             crop=_env("CROP_MODE", cls.crop).lower(),
             subtitles=style,
             snap_words=_env_bool("SNAP_TO_WORDS", cls.snap_words),
@@ -176,3 +221,15 @@ class Settings:
             video_encoder=_env("VIDEO_ENCODER", cls.video_encoder).lower(),
             grade=grade,
         )
+
+
+def default_cache_dir() -> Path:
+    """Downloads, transcripts and AI answers that can be recreated: they expire after some days."""
+    custom = _env("SEMENTE_CACHE_DIR") or _env("MISCOSHORTS_CACHE_DIR")
+    return Path(custom).expanduser() if custom else Path.home() / ".cache" / "miscoshorts"
+
+
+def data_dir() -> Path:
+    """Where projects and app settings live (unlike the cache, never expires)."""
+    custom = _env("SEMENTE_DATA_DIR")
+    return Path(custom).expanduser() if custom else Path.home() / ".semente"

@@ -1,4 +1,4 @@
-"""Clip proposals: parse what the LLM answers, validate it and pick non-overlapping clips."""
+"""Clips: how they are graded, checked and chosen, and how to read JSON out of an LLM answer."""
 
 from __future__ import annotations
 
@@ -6,10 +6,28 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 
-from engine.core.timeparse import parse_time
-
 _THINK = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.DOTALL | re.IGNORECASE)
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+# What a clip is graded on (0 to 10 each) and how much each one counts for the final score.
+CRITERIA: dict[str, float] = {
+    "hook": 0.25,  # the first seconds make people stay
+    "complete": 0.25,  # understood without the rest of the message, and it concludes
+    "message": 0.20,  # a clear biblical truth, faithful to the context
+    "impact": 0.20,  # touches or helps whoever is listening
+    "clarity": 0.10,  # direct speech, without detours
+}
+# A high average can't hide a serious flaw, like a clip that ends in the middle of the idea.
+CRITERION_FLOOR = 7.0
+
+
+def final_score(criteria: dict[str, float]) -> float:
+    """Weighted average of the criteria that were graded."""
+    weights = {k: w for k, w in CRITERIA.items() if k in criteria}
+    if not weights:
+        return 0.0
+    return round(sum(criteria[k] * w for k, w in weights.items()) / sum(weights.values()), 1)
 
 
 @dataclass
@@ -21,6 +39,7 @@ class Clip:
     score: float = 0.0
     description: str = ""
     hashtags: list[str] = field(default_factory=list)
+    criteria: dict[str, float] = field(default_factory=dict)
 
     @property
     def duration(self) -> float:
@@ -39,7 +58,7 @@ def strip_thinking(text: str) -> str:
     return text.strip()
 
 
-def _extract_json(text: str):
+def extract_json(text: str):
     candidates = [m.group(1) for m in _FENCE.finditer(text)] + [text]
     for candidate in candidates:
         candidate = candidate.strip()
@@ -58,15 +77,7 @@ def _extract_json(text: str):
     return None
 
 
-def _first(d: dict, *keys, default=None):
-    lowered = {str(k).lower(): v for k, v in d.items()}
-    for key in keys:
-        if key in lowered and lowered[key] not in (None, ""):
-            return lowered[key]
-    return default
-
-
-def _hashtags(value) -> list[str]:
+def parse_hashtags(value) -> list[str]:
     if not value:
         return []
     if isinstance(value, str):
@@ -77,90 +88,6 @@ def _hashtags(value) -> list[str]:
         if tag:
             tags.append(tag if tag.startswith("#") else f"#{tag}")
     return tags
-
-
-def _clip_from_dict(d: dict) -> Clip | None:
-    start = _first(d, "start", "inicio", "início", "start_time", "begin")
-    end = _first(d, "end", "fin", "fim", "end_time", "stop")
-    if start is None or end is None:
-        return None
-    try:
-        score = float(_first(d, "score", "nota", "puntuacion", "puntuación", "pontuacao", "pontuação", default=0) or 0)
-    except (TypeError, ValueError):
-        score = 0.0
-    if 10 < score <= 100:  # some models answer on a 0-100 scale despite the prompt
-        score /= 10
-    score = min(max(score, 0.0), 10.0)
-    return Clip(
-        start=parse_time(start),
-        end=parse_time(end),
-        title=str(_first(d, "title", "titulo", "título", default="")).strip(),
-        reason=str(_first(d, "reason", "motivo", "razon", "razón", "razao", "razão", default="")).strip(),
-        score=score,
-        description=str(_first(d, "description", "descripcion", "descripción", "descricao", "descrição", default="")).strip(),
-        hashtags=_hashtags(_first(d, "hashtags", "tags", default=[])),
-    )
-
-
-_LEGACY_FIELD = r"\**\s*{name}\s*\**\s*[:：]\s*\**\s*(.+)"
-
-
-def _legacy_field(text: str, *names: str) -> str | None:
-    for name in names:
-        match = re.search(_LEGACY_FIELD.format(name=name), text, re.IGNORECASE)
-        if match:
-            return match.group(1).strip().strip("*").strip()
-    return None
-
-
-def _parse_legacy(text: str) -> list[Clip]:
-    """Fallback for the old ``TITULO: / INICIO: / FIN: / RAZON:`` text format."""
-    start = _legacy_field(text, "INICIO", "START")
-    end = _legacy_field(text, "FIN", "END")
-    if start is None or end is None:
-        return []
-    number = re.compile(r"[\d:.,]+")
-    start_m, end_m = number.search(start), number.search(end)
-    if not start_m or not end_m:
-        return []
-    return [
-        Clip(
-            start=parse_time(start_m.group(0).rstrip(".,")),
-            end=parse_time(end_m.group(0).rstrip(".,")),
-            title=_legacy_field(text, "TITULO", "TÍTULO", "TITLE") or "",
-            reason=_legacy_field(text, "RAZON", "RAZÓN", "REASON") or "",
-        )
-    ]
-
-
-def parse_clips(text: str) -> list[Clip]:
-    """Parse an LLM answer into clips. Accepts JSON (object, list, fenced) or the legacy text format.
-
-    Raises ``ValueError`` if nothing usable is found.
-    """
-    text = strip_thinking(text)
-    data = _extract_json(text)
-    clips: list[Clip] = []
-    if isinstance(data, dict):
-        items = _first(data, "clips", "shorts", "segments", "segmentos")
-        data = items if isinstance(items, list) else [data]
-    if isinstance(data, list):
-        for item in data:
-            if isinstance(item, dict):
-                try:
-                    clip = _clip_from_dict(item)
-                except ValueError:
-                    continue
-                if clip:
-                    clips.append(clip)
-    if not clips:
-        try:
-            clips = _parse_legacy(text)
-        except ValueError:
-            clips = []
-    if not clips:
-        raise ValueError(f"não foi possível encontrar nenhum trecho na resposta: {text[:300]!r}")
-    return clips
 
 
 def validate_clip(clip: Clip, duration: float | None, min_seconds: float, max_seconds: float) -> list[str]:
@@ -189,12 +116,23 @@ def overlaps(a: Clip, b: Clip) -> bool:
     return a.start < b.end and b.start < a.end
 
 
-def select_best(clips: list[Clip], count: int) -> list[Clip]:
-    """Best ``count`` clips by score (stable for ties), without overlaps, in score order."""
+def is_approved(clip: Clip, min_score: float) -> bool:
+    return clip.score >= min_score and all(v >= min(CRITERION_FLOOR, min_score) for v in clip.criteria.values())
+
+
+def split_approved(clips: list[Clip], min_score: float) -> tuple[list[Clip], list[Clip]]:
+    """``(approved, others)``, best first and without any overlap between them."""
+    approved = select_best([c for c in clips if is_approved(c, min_score)])
+    rest = [c for c in clips if not any(overlaps(c, a) for a in approved)]
+    return approved, select_best(rest)
+
+
+def select_best(clips: list[Clip], count: int | None = None) -> list[Clip]:
+    """Best ``count`` clips (all by default) by score (stable for ties), without overlaps, in score order."""
     ranked = sorted(enumerate(clips), key=lambda ic: (-ic[1].score, ic[0]))
     chosen: list[Clip] = []
     for _, clip in ranked:
-        if len(chosen) >= count:
+        if count is not None and len(chosen) >= count:
             break
         if not any(overlaps(clip, other) for other in chosen):
             chosen.append(clip)

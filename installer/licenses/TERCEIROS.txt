@@ -1,0 +1,42 @@
+COMPONENTES DE TERCEIROS
+
+O Semente é distribuído sob a licença MIT (Semente.txt). O instalador também leva os programas e
+bibliotecas abaixo, cada um com a própria licença. O código-fonte do Semente, inclusive o
+necessário para recompilar o app com outra versão destes componentes, está em
+https://github.com/LuizFTS/semente
+
+PROGRAMAS SEPARADOS (pasta runtime)
+
+FFmpeg 9.1 (compilação "essentials" de gyan.dev) - GNU GPL v3
+  Executado como programa à parte. Licença e lista de componentes: runtime\licenses.
+  Código-fonte: https://ffmpeg.org/download.html e https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+
+Python 3.12 - PSF License (runtime\python\LICENSE.txt)
+  https://www.python.org
+
+Deno - MIT License, Copyright 2018-2026 the Deno authors
+  https://github.com/denoland/deno
+
+Bibliotecas Python
+  A licença de cada uma está em runtime\python\Lib\site-packages\<pacote>.dist-info e em
+  vendor\<pacote>.dist-info.
+
+Microsoft Visual C++ Runtime
+  Redistribuído conforme os termos da Microsoft para o Visual Studio.
+
+DENTRO DO APLICATIVO
+
+JASSUB - https://github.com/ThaUnknown/jassub
+  Código sob a licença MIT (JASSUB.txt). O módulo WebAssembly inclui libass (ISC), FreeType (FTL),
+  HarfBuzz (MIT), FriBidi (LGPL 2.1 ou posterior; texto em LGPL-2.1.txt) e outros. O código-fonte
+  de todos eles e as instruções de compilação estão no repositório do projeto.
+
+Wails - MIT License, Copyright (c) 2018-Present Lea Anthony
+  https://github.com/wailsapp/wails
+
+Angular e demais bibliotecas da interface: interface.txt
+
+FONTES E MODELOS
+
+Fonte Anton - SIL Open Font License (engine\assets\fonts\OFL.txt)
+YuNet - MIT License (engine\assets\models\YUNET-LICENSE.txt)

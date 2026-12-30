@@ -1,57 +1,26 @@
-import json
-
 import pytest
 
-from engine.ai.clips import Clip, parse_clips, select_best, strip_thinking, validate_clip
-
-
-def test_json_object_with_clips():
-    clips = parse_clips(
-        '{"clips": [{"title": "Gancho", "start": 120.5, "end": 155, "score": 8,'
-        ' "reason": "r", "description": "d", "hashtags": ["#ia", "shorts"]}]}'
-    )
-    assert clips == [Clip(120.5, 155, "Gancho", "r", 8, "d", ["#ia", "#shorts"])]
-
-
-def test_fenced_json_after_thinking():
-    text = '<think>\nlet me think {"start": 1}\n</think>\nAquí va:\n```json\n[{"start": "2:00", "end": "2:35"}]\n```'
-    clips = parse_clips(text)
-    assert (clips[0].start, clips[0].end) == (120, 155)
-
-
-def test_json_with_spanish_keys_and_string_numbers():
-    clips = parse_clips('{"inicio": "120.5s", "fin": "155,0", "titulo": "T", "razon": "R"}')
-    assert (clips[0].start, clips[0].end, clips[0].title, clips[0].reason) == (120.5, 155, "T", "R")
-
-
-def test_json_embedded_in_prose():
-    clips = parse_clips('Claro, aquí tienes: {"clips": [{"start": 10, "end": 45}]} ¡Suerte!')
-    assert clips[0].end == 45
+from engine.ai.clips import Clip, extract_json, parse_hashtags, select_best, strip_thinking, validate_clip
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "TITULO: Gancho\nINICIO: 120.5\nFIN: 155.0\nRAZON: Motivo",
-        "TITULO: Gancho\nINICIO: 120.5s\nFIN: 155s\nRAZON: Motivo",
-        "**TITULO:** Gancho\n**INICIO:** 120.5\n**FIN:** 155.0\n**RAZON:** Motivo",
-        "TÍTULO: Gancho\nINICIO: 2:00.5\nFIN: 2:35\nRAZÓN: Motivo",
+        '{"clips": [{"first": 1}]}',
+        'Aquí va:\n```json\n{"clips": [{"first": 1}]}\n```',
+        'Claro, aquí tienes: {"clips": [{"first": 1}]} ¡Suerte!',
     ],
 )
-def test_legacy_text_format(text):
-    clip = parse_clips(text)[0]
-    assert (clip.start, clip.end, clip.title, clip.reason) == (120.5, 155, "Gancho", "Motivo")
+def test_json_is_found_in_any_answer(text):
+    assert extract_json(text) == {"clips": [{"first": 1}]}
 
 
-def test_skips_invalid_items_but_keeps_valid_ones():
-    clips = parse_clips('{"clips": [{"start": "soon", "end": 3}, {"title": "x"}, {"start": 5, "end": 40}]}')
-    assert [(c.start, c.end) for c in clips] == [(5, 40)]
+def test_answers_without_json():
+    assert extract_json("no idea") is None and extract_json("") is None
 
 
-@pytest.mark.parametrize("text", ["", "no idea", "INICIO: pronto\nFIN: luego", '{"clips": []}'])
-def test_nothing_usable_raises(text):
-    with pytest.raises(ValueError):
-        parse_clips(text)
+def test_hashtags_as_text_or_list():
+    assert parse_hashtags("fe, #vida") == parse_hashtags(["fe", "#vida"]) == ["#fe", "#vida"] and parse_hashtags(None) == []
 
 
 def test_strip_thinking_variants():
@@ -96,11 +65,3 @@ def test_select_best_by_score_without_overlaps():
 def test_select_best_keeps_order_without_scores():
     a, b = Clip(100, 140), Clip(0, 40)
     assert select_best([a, b], 2) == [a, b]
-
-
-@pytest.mark.parametrize(
-    ("raw", "score"), [(8, 8), ("7.5", 7.5), (98.2, 9.82), (500, 10), (-3, 0), ("n/a", 0)]
-)
-def test_score_is_normalised_to_0_10(raw, score):
-    clip = parse_clips(f'{{"start": 0, "end": 40, "score": {json.dumps(raw)}}}')[0]
-    assert clip.score == pytest.approx(score)

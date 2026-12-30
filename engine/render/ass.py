@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.render.captions import Caption
 from engine.core.config import SubtitleStyle
+from engine.render.captions import Caption
 from engine.render.subtitles import BUNDLED_FONT
 
 BUNDLED_FONTS_DIR = BUNDLED_FONT.parent

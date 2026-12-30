@@ -17,3 +17,13 @@ export function parseTime(value: string): number {
   if (parts.length === 1) return parts[0];
   throw new Error(`Tempo inválido: ${value}`);
 }
+
+/** Short form for the editor: ``1:23.4`` or ``1:02:03``. */
+export function formatClock(sec: number, decimals = 1): string {
+  const factor = Math.pow(10, decimals);
+  const total = Math.max(0, Math.round((sec || 0) * factor) / factor);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = (total % 60).toFixed(decimals).padStart(decimals ? 3 + decimals : 2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}

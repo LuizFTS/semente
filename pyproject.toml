@@ -18,7 +18,7 @@ classifiers = [
     "Topic :: Multimedia :: Video",
 ]
 dependencies = [
-    "yt-dlp>=2025.1.1",
+    "yt-dlp[default]>=2025.1.1",
     "moviepy>=2.1,<3",
     "pillow>=10.1",
     "numpy>=1.24",
@@ -52,7 +52,7 @@ include = ["engine*"]
 version = { attr = "engine.__version__" }
 
 [tool.setuptools.package-data]
-engine = ["assets/fonts/*"]
+engine = ["assets/fonts/*", "assets/models/*"]
 
 [tool.ruff]
 line-length = 110

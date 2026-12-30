@@ -5,15 +5,124 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from engine.core.cache import is_fresh, prune_expired
 
 # Best MP4 video + M4A audio merged by yt-dlp (needs FFmpeg), falling back to the best single file.
 FORMAT = "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+
+# The same qualities as a stream of small pieces (HLS): YouTube serves it from other addresses, which
+# keep working when the direct files answer 403.
+_STREAM = "[protocol^=m3u8]"
+STREAM_FORMAT = (
+    f"bestvideo{_STREAM}[vcodec^=avc1]+bestaudio{_STREAM}/best{_STREAM}[vcodec^=avc1]"
+    f"/bestvideo{_STREAM}+bestaudio{_STREAM}/best{_STREAM}"
+)
+
+# Trying another way can't help with these.
+_PERMANENT = re.compile(
+    r"private video|video unavailable|has been removed|no longer available|account .*terminated|members[- ]only"
+    r"|join this channel|premieres in|live event will begin|not available in your country|unsupported url"
+    r"|is not a valid url|no space left|getaddrinfo|name resolution|ffmpeg is not installed",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One way of downloading; ``options`` are added to the yt-dlp options."""
+
+    name: str
+    options: dict[str, Any]
+
+
+def _client(name: str) -> dict[str, Any]:
+    return {"extractor_args": {"youtube": {"player_client": [name]}}}
+
+
+def attempts_for(url: str) -> list[Attempt]:
+    """The ways to download ``url``, from the best to the last resort."""
+    attempts = [
+        Attempt("arquivo direto", {"format": FORMAT}),
+        Attempt("transmissão em partes", {"format": f"{STREAM_FORMAT}/{FORMAT}"}),
+    ]
+    if re.match(r"^https?://([\w-]+\.)*(youtube(-nocookie)?\.com|youtu\.be)/", url.strip(), re.IGNORECASE):
+        attempts += [
+            Attempt("player incorporado", {"format": f"{STREAM_FORMAT}/{FORMAT}", **_client("web_embedded")}),
+            Attempt("versão para celular, com qualidade menor", {"format": "best", **_client("mweb")}),
+        ]
+    return attempts
+
+
+class _Quiet:
+    """yt-dlp prints errors on its own; here the caller reports them."""
+
+    def debug(self, _msg: str) -> None: ...
+
+    info = warning = error = debug
+
+
+def _reason(exc: Exception) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).strip()
+    text = re.sub(r"^(ERROR:\s*)+", "", text)
+    return re.split(r"; please report this issue", text)[0]
+
+
+def _discard_partial(folder: Path, stem: str) -> None:
+    """Remove what a failed attempt left: another format must not continue the same file."""
+    for file in folder.glob(f"{stem}.*"):
+        if file.suffix != ".json":
+            try:
+                file.unlink()
+            except OSError:
+                pass
+
+
+def _download(
+    url: str,
+    options: dict[str, Any],
+    log: Callable[[str], None],
+    progress: Callable[[float, str], None] | None,
+    discard: Callable[[], None],
+) -> tuple[dict[str, Any], Path]:
+    """Download ``url``, moving on to the next way when the site refuses one."""
+    import yt_dlp
+
+    attempts = attempts_for(url)
+    failures: list[str] = []
+    for number, attempt in enumerate(attempts, start=1):
+        if number > 1:
+            log(f"Tentando de outra forma ({number} de {len(attempts)}): {attempt.name}...")
+        if progress is not None:
+            progress(0.0, "")  # also where a cancel is noticed between attempts
+        try:
+            with yt_dlp.YoutubeDL({**options, **attempt.options}) as ydl:
+                info = ydl.extract_info(url, download=True)
+            files = [Path(d["filepath"]) for d in (info or {}).get("requested_downloads") or [] if d.get("filepath")]
+            if files and files[0].is_file():
+                height = info.get("height")
+                if number > 1 and height and height < 720:
+                    log(f"   Atenção: só foi possível baixar em {height}p; os cortes terão menos definição.")
+                return info, files[0]
+            reason = "nenhum arquivo foi baixado"
+        except yt_dlp.utils.DownloadError as exc:
+            reason = _reason(exc)
+            if _PERMANENT.search(reason):
+                raise RuntimeError(f"Não foi possível baixar o vídeo: {reason}") from exc
+        failures.append(reason)
+        log(f"   Não funcionou: {reason}")
+        discard()
+    raise RuntimeError(
+        f"O site recusou o download de {len(attempts)} formas diferentes. Tente de novo em alguns minutos "
+        "ou baixe o vídeo por outro meio e escolha o arquivo do computador. "
+        f"Último erro: {failures[-1]}"
+    )
 
 
 @dataclass
@@ -47,7 +156,9 @@ def get_source(
     cache_dir: Path | None = None,
     cache_ttl_days: float = 2.0,
     use_cache: bool = True,
+    keep: Collection[str] = (),
 ) -> Source:
+    """Local file or downloaded video. ``keep``: cached videos (by stem) that never expire."""
     if not is_url(value):
         path = Path(value).expanduser()
         if not path.is_file():
@@ -60,11 +171,12 @@ def get_source(
     if videos_dir is not None:
         base = _url_cache_base(cache_dir, value)
         meta_path = base.with_suffix(".json")
-        if is_fresh(meta_path, cache_ttl_days):
+        kept = base.name in keep and meta_path.is_file()
+        if kept or is_fresh(meta_path, cache_ttl_days):
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 cached_video = Path(meta.get("path", ""))
-                if is_fresh(cached_video, cache_ttl_days):
+                if (kept and cached_video.is_file()) or is_fresh(cached_video, cache_ttl_days):
                     log(f"Vídeo em cache: {meta.get('title') or cached_video.name}")
                     if progress is not None:
                         progress(100.0, "cache")
@@ -78,9 +190,7 @@ def get_source(
             except (OSError, KeyError, ValueError):
                 pass
         videos_dir.mkdir(parents=True, exist_ok=True)
-        prune_expired(videos_dir, cache_ttl_days)
-
-    import yt_dlp
+        prune_expired(videos_dir, cache_ttl_days, keep)
 
     def _hook(d: dict) -> None:
         if progress is None:
@@ -102,31 +212,33 @@ def get_source(
     if videos_dir is not None:
         temp_dir = None
         target_dir = videos_dir
-        outtmpl = str(videos_dir / f"{_url_cache_base(cache_dir, value).name}.%(ext)s")
+        stem = _url_cache_base(cache_dir, value).name
     else:
         temp_dir = Path(tempfile.mkdtemp(prefix="semente-"))
         target_dir = temp_dir
-        outtmpl = str(temp_dir / "%(id)s.%(ext)s")
+        stem = "video"
 
-    opts = {
-        "format": FORMAT,
+    opts: dict[str, Any] = {
         "merge_output_format": "mp4",
-        "outtmpl": outtmpl,
+        "outtmpl": str(target_dir / f"{stem}.%(ext)s"),
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
+        "logger": _Quiet(),
         "noplaylist": True,
+        "retries": 5,
+        "fragment_retries": 5,
+        "skip_unavailable_fragments": False,  # fail (and try another way) instead of leaving holes in the video
+        "concurrent_fragment_downloads": 4,
     }
     if progress is not None:
         opts["progress_hooks"] = [_hook]
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(value, download=True)
-        path = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
-    if not path.exists():  # e.g. single-file formats with another extension
-        stem = _url_cache_base(cache_dir, value).name if videos_dir is not None else info["id"]
-        files = sorted(f for f in target_dir.glob(f"{stem}.*") if f.suffix != ".json")
-        if not files:
-            raise RuntimeError("yt-dlp não baixou nenhum arquivo")
-        path = files[0]
+    try:
+        info, path = _download(value, opts, log, progress, lambda: _discard_partial(target_dir, stem))
+    except BaseException:
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
     height = info.get("height")
     log(f"   {info.get('title', '')} ({height}p)" if height else f"   {info.get('title', '')}")
 

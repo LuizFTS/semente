@@ -10,8 +10,8 @@ export function Cancel() {
   return window['go']['main']['App']['Cancel']();
 }
 
-export function DefaultOutputPath() {
-  return window['go']['main']['App']['DefaultOutputPath']();
+export function DefaultOutputDir() {
+  return window['go']['main']['App']['DefaultOutputDir']();
 }
 
 export function GeneratePreview(arg1, arg2) {
@@ -26,20 +26,24 @@ export function GetMediaBaseURL() {
   return window['go']['main']['App']['GetMediaBaseURL']();
 }
 
-export function GetSettings() {
-  return window['go']['main']['App']['GetSettings']();
+export function GetUpdate() {
+  return window['go']['main']['App']['GetUpdate']();
+}
+
+export function Invoke(arg1, arg2) {
+  return window['go']['main']['App']['Invoke'](arg1, arg2);
 }
 
 export function OpenFolder(arg1) {
   return window['go']['main']['App']['OpenFolder'](arg1);
 }
 
-export function PickFontFile() {
-  return window['go']['main']['App']['PickFontFile']();
+export function PickFolder(arg1) {
+  return window['go']['main']['App']['PickFolder'](arg1);
 }
 
-export function PickSaveFile(arg1) {
-  return window['go']['main']['App']['PickSaveFile'](arg1);
+export function PickFontFile() {
+  return window['go']['main']['App']['PickFontFile']();
 }
 
 export function PickVideoFile() {
@@ -48,6 +52,10 @@ export function PickVideoFile() {
 
 export function Render(arg1) {
   return window['go']['main']['App']['Render'](arg1);
+}
+
+export function RestartToUpdate() {
+  return window['go']['main']['App']['RestartToUpdate']();
 }
 
 export function UpdateTranscript(arg1) {

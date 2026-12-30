@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 
 @dataclass
@@ -39,27 +40,63 @@ def approximate_words(segment: dict) -> list[Word]:
     return words
 
 
-def apply_segment_text_edit(segment: dict, new_text: str) -> dict:
-    """Update a segment's text while keeping original word timings whenever possible.
+def retime_words(old: list[Word], new_text: str, start: float, end: float) -> list[Word]:
+    """Words of ``new_text`` timed after ``old``.
 
-    - Same word count: replaces only each ``word`` string (zero timing drift).
-    - Different word count: spreads timestamps proportionally across ``[start, end]``.
+    Words that didn't change keep their exact timing. Changed, added or removed ones only
+    redistribute the time of the stretch they replace, so a fix never shifts its neighbours.
     """
-    cleaned = " ".join((new_text or "").split())
-    new_tokens = cleaned.split()
-    old_words = segment.get("words") or []
-    if not new_tokens:
-        return {**segment, "text": "", "words": []}
-    if len(new_tokens) == len(old_words) and old_words:
-        updated_words = [{**w, "word": tok} for w, tok in zip(old_words, new_tokens, strict=True)]
-        return {**segment, "text": cleaned, "words": updated_words}
-    spread = approximate_words(
-        {"start": float(segment["start"]), "end": float(segment["end"]), "text": cleaned}
+    tokens = (new_text or "").split()
+    if not tokens:
+        return []
+    if not old:
+        return approximate_words({"start": start, "end": end, "text": " ".join(tokens)})
+    if len(tokens) == len(old):
+        return [Word(w.start, w.end, tok) for w, tok in zip(old, tokens, strict=True)]
+
+    def key(text: str) -> str:
+        return re.sub(r"\W+", "", text).lower() or text
+
+    old = list(old)
+    out: list[Word] = []
+    matcher = SequenceMatcher(None, [key(w.text) for w in old], [key(t) for t in tokens], autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        text = " ".join(tokens[j1:j2])
+        if tag == "equal":
+            out.extend(Word(w.start, w.end, tok) for w, tok in zip(old[i1:i2], tokens[j1:j2], strict=True))
+        elif tag == "replace":
+            out.extend(approximate_words({"start": old[i1].start, "end": old[i2 - 1].end, "text": text}))
+        elif tag == "insert":
+            # Use the silence around the insertion point; if there is none, share a neighbour's time.
+            lo = old[i1 - 1].end if i1 > 0 else start
+            hi = old[i1].start if i1 < len(old) else end
+            if hi - lo >= 0.08 * (j2 - j1):
+                out.extend(approximate_words({"start": lo, "end": hi, "text": text}))
+            elif out:
+                prev = out.pop()
+                out.extend(
+                    approximate_words({"start": prev.start, "end": prev.end, "text": f"{prev.text} {text}"})
+                )
+            else:
+                first = old[0]
+                middle = (first.start + first.end) / 2
+                out.extend(approximate_words({"start": first.start, "end": middle, "text": text}))
+                old[0] = Word(middle, first.end, first.text)
+    return out
+
+
+def apply_segment_text_edit(segment: dict, new_text: str) -> dict:
+    """Update a transcript segment's text, keeping the timing of every word that didn't change."""
+    words = retime_words(
+        segment_words(segment) if segment.get("words") else [],
+        new_text,
+        float(segment["start"]),
+        float(segment["end"]),
     )
     return {
         **segment,
-        "text": cleaned,
-        "words": [{"word": w.text, "start": w.start, "end": w.end} for w in spread],
+        "text": " ".join((new_text or "").split()),
+        "words": [{"word": w.text, "start": w.start, "end": w.end} for w in words],
     }
 
 
@@ -77,6 +114,38 @@ def segment_words(segment: dict) -> list[Word]:
 _SENTENCE_END = re.compile(r"[.!?…:;]$")
 
 
+def group_words(words: list[Word], max_words: int = 3, max_gap: float = 0.6) -> list[list[Word]]:
+    """Split words into caption-sized groups.
+
+    A new group starts after ``max_words`` words, after a sentence ends or after a pause longer
+    than ``max_gap`` seconds.
+    """
+    groups: list[list[Word]] = []
+    for w in words:
+        last = groups[-1] if groups else None
+        if (
+            last is None
+            or len(last) >= max_words
+            or w.start - last[-1].end > max_gap
+            or _SENTENCE_END.search(last[-1].text)
+        ):
+            groups.append([w])
+        else:
+            last.append(w)
+    return groups
+
+
+def words_between(segments: list[dict], start: float, end: float) -> list[Word]:
+    """Words spoken (even partially) inside ``[start, end]``, with their original times."""
+    return [
+        w
+        for seg in segments
+        if seg["end"] > start and seg["start"] < end
+        for w in segment_words(seg)
+        if w.end > start and w.start < end
+    ]
+
+
 def build_captions(
     segments: list[dict],
     clip_start: float,
@@ -84,39 +153,12 @@ def build_captions(
     max_words: int = 3,
     max_gap: float = 0.6,
 ) -> list[Caption]:
-    """Group the words inside ``[clip_start, clip_end]`` into captions of up to ``max_words``.
-
-    Times are relative to the clip. A new caption starts after ``max_words`` words, after a
-    sentence ends or after a pause longer than ``max_gap`` seconds.
-    """
-    words: list[Word] = []
-    for seg in segments:
-        if seg["end"] <= clip_start or seg["start"] >= clip_end:
-            continue
-        for w in segment_words(seg):
-            if w.end <= clip_start or w.start >= clip_end:
-                continue
-            words.append(
-                Word(
-                    max(0.0, w.start - clip_start),
-                    min(clip_end, w.end) - clip_start,
-                    w.text,
-                )
-            )
-
-    captions: list[Caption] = []
-    current: list[Word] = []
-    for w in words:
-        if current and (
-            len(current) >= max_words
-            or w.start - current[-1].end > max_gap
-            or _SENTENCE_END.search(current[-1].text)
-        ):
-            captions.append(Caption(current[0].start, current[-1].end, current))
-            current = []
-        current.append(w)
-    if current:
-        captions.append(Caption(current[0].start, current[-1].end, current))
+    """Captions for ``[clip_start, clip_end]``, with times relative to the clip."""
+    words = [
+        Word(max(0.0, w.start - clip_start), min(clip_end, w.end) - clip_start, w.text)
+        for w in words_between(segments, clip_start, clip_end)
+    ]
+    captions = [Caption(g[0].start, g[-1].end, g) for g in group_words(words, max_words, max_gap)]
 
     # Close small gaps so captions don't flicker between words.
     for a, b in zip(captions, captions[1:], strict=False):

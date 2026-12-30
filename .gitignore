@@ -143,6 +143,7 @@ client_secret*.json
 *.pth
 *.pt
 *.onnx
+!engine/assets/models/*.onnx
 *.h5
 *.pb
 *.safetensors
@@ -169,5 +170,6 @@ desktop/build/bin/
 desktop/frontend/package.json.md5
 
 # Semente / outputs
+desktop/frontend/public/jassub/
 output/
 short_con_subs*.json

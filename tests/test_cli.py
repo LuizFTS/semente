@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from engine.interfaces import cli
 from engine.ai.clips import Clip
+from engine.interfaces import cli
 from engine.render.moviepy_render import crop_box
 
 
@@ -46,6 +46,16 @@ def test_choose_accepts_all_pick_or_custom(monkeypatch, capsys):
     assert cli.choose(clips, 600) == [Clip(120, 140)]
     _answers(monkeypatch, "q")
     assert cli.choose(clips, 600) == []
+
+
+def test_transcription_defaults_to_the_engine_that_is_installed(monkeypatch):
+    from engine.core import config
+
+    for available, engine in ((True, "faster-whisper"), (False, "openai-whisper")):
+        monkeypatch.setattr(config, "installed", lambda _module, found=available: found)
+        assert config.Settings.from_env().whisper_engine == engine
+    monkeypatch.setenv("WHISPER_ENGINE", "Faster-Whisper")
+    assert config.Settings.from_env().whisper_engine == "faster-whisper"
 
 
 def test_choose_without_proposals_needs_times(monkeypatch):

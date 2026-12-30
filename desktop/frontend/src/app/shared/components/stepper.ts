@@ -45,10 +45,11 @@ export class StepperComponent {
   @Input() max = 9999;
   @Input() step = 1;
   @Input() suffix = '';
+  @Input() decimals = 0;
   @Output() valueChange = new EventEmitter<number>();
 
   private clamp(n: number): number {
-    return Math.max(this.min, Math.min(this.max, Math.round(n)));
+    return Math.max(this.min, Math.min(this.max, Number(n.toFixed(this.decimals))));
   }
 
   stepBy(delta: number): void {
@@ -70,6 +71,7 @@ export class StepperComponent {
     }
     const allowed = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
     if (allowed.includes(event.key) || event.ctrlKey || event.metaKey) return;
+    if (this.decimals && /^[.,]$/.test(event.key)) return;
     if (!/^\d$/.test(event.key)) {
       event.preventDefault();
     }
@@ -77,8 +79,8 @@ export class StepperComponent {
 
   onBlur(event: Event): void {
     const el = event.target as HTMLInputElement;
-    const raw = el.value.replace(/\D/g, '');
-    const parsed = raw ? Number(raw) : this.min;
+    const raw = this.decimals ? el.value.replace(',', '.').replace(/[^\d.]/g, '') : el.value.replace(/\D/g, '');
+    const parsed = raw ? Number(raw) || this.min : this.min;
     const next = this.clamp(parsed);
     el.value = String(next);
     if (next !== this.value) {

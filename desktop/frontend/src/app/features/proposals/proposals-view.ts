@@ -1,11 +1,11 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, Output } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { ClipItem } from '../../core/models/studio.models';
+import { Component, EventEmitter, OnInit, Output, computed, effect, signal, untracked } from '@angular/core';
+import { CRITERIA, ClipItem } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { formatTime, parseTime } from '../../core/utils/time';
 import { IconComponent } from '../../shared/components/icon';
-import { StepperComponent } from '../../shared/components/stepper';
+import { EditorService } from '../editor/editor.service';
+import { parseTags } from '../editor/inspector';
 import { TimeInputComponent } from '../../shared/components/time-input';
 import { ClipCardComponent } from './clip-card';
 import { ClipPreviewComponent } from './clip-preview';
@@ -15,9 +15,7 @@ import { ClipPreviewComponent } from './clip-preview';
   standalone: true,
   imports: [
     CommonModule,
-    FormsModule,
     IconComponent,
-    StepperComponent,
     TimeInputComponent,
     ClipCardComponent,
     ClipPreviewComponent,
@@ -28,7 +26,7 @@ import { ClipPreviewComponent } from './clip-preview';
         <div>
           <h1 class="page-title">Propostas</h1>
           <p class="page-subtitle tabular">
-            Revise, ajuste as bordas e selecione os cortes para exportação.
+            Revise os trechos sugeridos e marque os que serão renderizados.
             @if (bridge.videoDuration() > 0) {
               Duração total: {{ fmt(bridge.videoDuration()) }}
             }
@@ -42,11 +40,15 @@ import { ClipPreviewComponent } from './clip-preview';
             Manual
           </button>
           <button
-            class="btn btn-cta btn-sm"
-            [disabled]="bridge.busy() || selectedCount === 0"
-            (click)="render.emit()">
-            <app-icon name="play" [size]="12" />
-            Renderizar ({{ selectedCount }})
+            class="btn btn-sm"
+            title="Renderiza os marcados como estão, sem abrir a prévia"
+            [disabled]="bridge.busy() || selected().length === 0"
+            (click)="editor.render(selected())">
+            Renderizar direto ({{ selected().length }})
+          </button>
+          <button class="btn btn-cta btn-sm" [disabled]="!editor.clip()" (click)="openEditor.emit()">
+            <app-icon name="clapper" [size]="13" />
+            Ver prévia e editar
           </button>
         </div>
       </div>
@@ -56,236 +58,209 @@ import { ClipPreviewComponent } from './clip-preview';
           <div class="empty-icon-wrap">
             <app-icon name="scissors" [size]="20" />
           </div>
-          <div style="color: var(--text); font-weight: 500">Nenhum trecho listado</div>
-          <div class="field-hint">Execute a análise no Estúdio ou adicione um corte manual acima.</div>
+          @if (bridge.others().length) {
+            <div style="color: var(--text); font-weight: 500">Nenhum trecho chegou à nota mínima</div>
+            <div class="field-hint">Os trechos avaliados estão abaixo. Adicione os que quiser aproveitar.</div>
+          } @else {
+            <div style="color: var(--text); font-weight: 500">Nenhum trecho listado</div>
+            <div class="field-hint">Analise um vídeo em Origem ou adicione um corte manual acima.</div>
+          }
         </div>
       } @else {
         <div class="proposals-layout">
           <div>
-            @for (clip of bridge.proposals(); track $index; let i = $index) {
+            @for (clip of bridge.proposals(); track clip.id; let i = $index) {
               <app-clip-card
                 [clip]="clip"
                 [index]="i"
-                [active]="selectedIdx === i"
+                [active]="clip.id === editor.clipId()"
                 [totalDuration]="bridge.videoDuration()"
                 [startLabel]="fmt(clip.start)"
                 [endLabel]="fmt(clip.end)"
-                (select)="selectClip(i)"
-                (toggleSelected)="toggleOne(i)" />
+                (select)="editor.open(clip.id)"
+                (toggleSelected)="editor.updateClip(clip.id, { selected: !clip.selected })" />
             }
           </div>
 
-          @if (selectedIdx !== null) {
+          @if (editor.clip(); as clip) {
             <section class="panel" style="position: sticky; top: 0">
               <div class="panel-head">
-                <h2 class="panel-title">Inspector do trecho</h2>
-                <button class="btn btn-danger btn-sm" (click)="removeSelected()">
+                <h2 class="panel-title">Detalhes do trecho</h2>
+                <button class="btn btn-danger btn-sm" (click)="editor.removeClip(clip.id)">
                   <app-icon name="trash" [size]="13" />
                   Remover
                 </button>
               </div>
               <app-clip-preview
-                [start]="previewStart"
-                [end]="previewEnd"
+                [start]="clip.start"
+                [end]="clip.end"
                 [hasSource]="!!bridge.sourcePath()"
                 [sourceVersion]="bridge.sourceVersion()"
                 [segments]="bridge.transcriptSegments()" />
               <div class="field">
                 <label class="field-label">Título</label>
-                <input type="text" [(ngModel)]="editTitle" />
+                <input type="text" [value]="clip.title" (change)="edit({ title: value($event) })" />
               </div>
-              <div class="grid-3">
+              <div class="grid-2">
                 <div class="field">
                   <label class="field-label">Início</label>
                   <app-time-input
-                    [value]="editStart"
+                    [value]="start()"
                     [clearable]="false"
-                    (valueChange)="editStart = $event" />
+                    (valueChange)="start.set($event)"
+                    (focusout)="applyTimes()"
+                    (keydown.enter)="applyTimes()" />
                 </div>
                 <div class="field">
                   <label class="field-label">Fim</label>
                   <app-time-input
-                    [value]="editEnd"
+                    [value]="end()"
                     [clearable]="false"
-                    (valueChange)="editEnd = $event" />
-                </div>
-                <div class="field">
-                  <label class="field-label">Nota</label>
-                  <app-stepper
-                    [min]="0"
-                    [max]="10"
-                    [step]="1"
-                    [value]="editScore ? +editScore : 0"
-                    (valueChange)="editScore = '' + $event" />
+                    (valueChange)="end.set($event)"
+                    (focusout)="applyTimes()"
+                    (keydown.enter)="applyTimes()" />
                 </div>
               </div>
+              @if (grades().length) {
+                <div class="field">
+                  <label class="field-label">Nota {{ clip.score }} por critério</label>
+                  @for (g of grades(); track g.key) {
+                    <div class="grade-row" [title]="g.help">
+                      <span>{{ g.label }}</span>
+                      <span class="grade-bar"><span [style.width.%]="g.value * 10"></span></span>
+                      <span class="tabular">{{ g.value }}</span>
+                    </div>
+                  }
+                </div>
+              }
               <div class="field">
                 <label class="field-label">Motivo</label>
-                <textarea rows="2" [(ngModel)]="editReason"></textarea>
+                <textarea rows="2" [value]="clip.reason" (change)="edit({ reason: value($event) })"></textarea>
               </div>
               <div class="field">
                 <label class="field-label">Descrição</label>
-                <textarea rows="2" [(ngModel)]="editDescription"></textarea>
+                <textarea rows="2" [value]="clip.description" (change)="edit({ description: value($event) })"></textarea>
               </div>
               <div class="field">
                 <label class="field-label">Hashtags</label>
-                <input type="text" class="mono" [(ngModel)]="editHashtags" placeholder="#pregacao #palavradedeus #shorts" />
+                <input
+                  type="text"
+                  class="mono"
+                  placeholder="#pregacao #palavradedeus #shorts"
+                  [value]="clip.hashtags.join(' ')"
+                  (change)="edit({ hashtags: tags(value($event)) })" />
               </div>
-              <button class="btn btn-cta" style="width: 100%" (click)="applyEdit()">
-                <app-icon name="check" [size]="14" />
-                Aplicar alterações
-              </button>
+              <p class="field-hint">As mudanças são salvas automaticamente.</p>
             </section>
           }
         </div>
       }
+
+      @if (bridge.others().length) {
+        <section style="margin-top: 22px">
+          <button class="btn btn-ghost btn-sm" [attr.aria-expanded]="showOthers()" (click)="toggled.set(!showOthers())">
+            <app-icon [name]="showOthers() ? 'chevron-up' : 'chevron-down'" [size]="13" />
+            Outros trechos avaliados ({{ bridge.others().length }})
+          </button>
+          @if (showOthers()) {
+            <div style="margin-top: 10px">
+              @for (clip of bridge.others(); track clip.id) {
+                <app-clip-card
+                  [clip]="clip"
+                  [other]="true"
+                  [totalDuration]="bridge.videoDuration()"
+                  [startLabel]="fmt(clip.start)"
+                  [endLabel]="fmt(clip.end)"
+                  (toggleSelected)="promote(clip.id)" />
+              }
+            </div>
+          }
+        </section>
+      }
     </div>
   `,
 })
-export class ProposalsViewComponent {
-  @Input() selectedIdx: number | null = null;
-  @Output() selectedIdxChange = new EventEmitter<number | null>();
-  @Input() selectedCount = 0;
-  @Output() render = new EventEmitter<void>();
+export class ProposalsViewComponent implements OnInit {
+  @Output() openEditor = new EventEmitter<void>();
 
-  editTitle = '';
-  editStart = '';
-  editEnd = '';
-  editScore = '';
-  editReason = '';
-  editDescription = '';
-  editHashtags = '';
+  readonly start = signal('');
+  readonly end = signal('');
+  readonly tags = parseTags;
+  readonly toggled = signal<boolean | null>(null);
+  /** Open from the start only when there is nothing else to see. */
+  readonly showOthers = computed(() => this.toggled() ?? this.bridge.proposals().length === 0);
+  readonly grades = computed(() => {
+    const criteria = this.editor.clip()?.criteria ?? {};
+    return CRITERIA.filter((c) => c.key in criteria).map((c) => ({ ...c, value: criteria[c.key] }));
+  });
+  readonly selected = computed(() =>
+    this.bridge
+      .proposals()
+      .filter((c) => c.selected)
+      .map((c) => c.id)
+  );
 
-  constructor(public bridge: BridgeService) {}
+  constructor(
+    public bridge: BridgeService,
+    public editor: EditorService
+  ) {
+    effect(() => {
+      const clip = this.editor.clip();
+      if (!clip) return;
+      untracked(() => {
+        this.start.set(formatTime(clip.start));
+        this.end.set(formatTime(clip.end));
+      });
+    });
+  }
 
   ngOnInit(): void {
-    const list = this.bridge.proposals();
-    if (this.selectedIdx !== null && list[this.selectedIdx]) {
-      this.loadEditor(list[this.selectedIdx]);
-    } else if (list.length > 0) {
-      this.selectClip(0);
-    }
+    const id = this.editor.clip()?.id ?? this.bridge.proposals()[0]?.id;
+    if (id) this.editor.open(id);
   }
 
   fmt(sec: number): string {
     return formatTime(sec);
   }
 
-  get previewStart(): number {
-    try {
-      const parsed = parseTime(this.editStart);
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-    } catch {
-      // Fall back to saved clip value while typing.
-    }
-    const list = this.bridge.proposals();
-    return this.selectedIdx !== null && list[this.selectedIdx] ? list[this.selectedIdx].start : 0;
+  value(event: Event): string {
+    return (event.target as HTMLInputElement).value.trim();
   }
 
-  get previewEnd(): number {
-    try {
-      const parsed = parseTime(this.editEnd);
-      if (Number.isFinite(parsed) && parsed > this.previewStart) return parsed;
-    } catch {
-      // Fall back to saved clip value while typing.
-    }
-    const list = this.bridge.proposals();
-    return this.selectedIdx !== null && list[this.selectedIdx] ? list[this.selectedIdx].end : 0;
+  edit(patch: Partial<ClipItem>): void {
+    this.editor.updateClip(this.editor.clipId()!, { ...patch, edited: true });
   }
 
-  private loadEditor(c: ClipItem): void {
-    this.editTitle = c.title;
-    this.editStart = formatTime(c.start);
-    this.editEnd = formatTime(c.end);
-    this.editScore = c.score ? String(c.score) : '';
-    this.editReason = c.reason;
-    this.editDescription = c.description;
-    this.editHashtags = c.hashtags.join(' ');
+  promote(id: string): void {
+    this.toggled.set(this.showOthers()); // keep the list open while adding
+    this.bridge.promote(id);
+    this.editor.open(id);
   }
 
-  selectClip(idx: number): void {
-    const list = this.bridge.proposals();
-    if (idx < 0 || idx >= list.length) {
-      this.selectedIdx = null;
-      this.selectedIdxChange.emit(null);
-      return;
-    }
-    this.selectedIdx = idx;
-    this.selectedIdxChange.emit(idx);
-    this.loadEditor(list[idx]);
-  }
-
-  toggleOne(idx: number): void {
-    this.bridge.proposals.update((list) =>
-      list.map((c, i) => (i === idx ? { ...c, selected: !c.selected } : c))
-    );
-  }
-
-  toggleAll(val: boolean): void {
-    this.bridge.proposals.update((list) => list.map((c) => ({ ...c, selected: val })));
+  toggleAll(selected: boolean): void {
+    this.bridge.updateClips((list) => list.map((c) => ({ ...c, selected })));
   }
 
   addManual(): void {
-    const dur = this.bridge.videoDuration();
-    const item: ClipItem = {
-      selected: true,
-      start: 0,
-      end: dur > 0 ? Math.min(30, dur) : 30,
-      title: 'Trecho manual',
-      reason: '',
-      score: 0,
-      description: '',
-      hashtags: [],
-    };
-    this.bridge.proposals.update((list) => [...list, item]);
-    this.selectClip(this.bridge.proposals().length - 1);
+    const duration = this.bridge.videoDuration();
+    this.editor.addClip(0, duration > 0 ? Math.min(30, duration) : 30, 'Trecho manual');
   }
 
-  removeSelected(): void {
-    if (this.selectedIdx === null) return;
-    const idx = this.selectedIdx;
-    this.bridge.proposals.update((list) => list.filter((_, i) => i !== idx));
-    const len = this.bridge.proposals().length;
-    if (len > 0) {
-      this.selectClip(Math.min(idx, len - 1));
-    } else {
-      this.selectedIdx = null;
-      this.selectedIdxChange.emit(null);
-    }
-  }
-
-  applyEdit(): void {
-    if (this.selectedIdx === null) return;
-    const idx = this.selectedIdx;
+  applyTimes(): void {
+    const clip = this.editor.clip();
+    if (!clip) return;
+    // The fields show whole seconds: an untouched one keeps the exact edge it had.
+    const read = (text: string, old: number): number => (text === formatTime(old) ? old : parseTime(text));
     try {
-      const start = parseTime(this.editStart);
-      const end = parseTime(this.editEnd);
-      if (end <= start) throw new Error('O fim deve ser maior que o início.');
-      const score = this.editScore.trim() ? Number(this.editScore.replace(',', '.')) : 0;
-      const tags = this.editHashtags
-        .split(/\s+/)
-        .map((t) => t.trim())
-        .filter(Boolean)
-        .map((t) => (t.startsWith('#') ? t : `#${t}`));
-      this.bridge.proposals.update((list) =>
-        list.map((c, i) =>
-          i === idx
-            ? {
-                ...c,
-                title: this.editTitle.trim(),
-                start,
-                end,
-                score: Number.isFinite(score) ? score : 0,
-                reason: this.editReason.trim(),
-                description: this.editDescription.trim(),
-                hashtags: tags,
-              }
-            : c
-        )
-      );
-      this.bridge.pushToast('ok', 'Alterações salvas no trecho.');
+      const start = read(this.start(), clip.start);
+      const end = read(this.end(), clip.end);
+      if (start === clip.start && end === clip.end) return;
+      if (end - start < 1) throw new Error('O fim deve ser pelo menos 1 segundo depois do início.');
+      this.editor.retime(clip.id, start, end);
     } catch (err) {
-      this.bridge.pushToast('err', String(err));
+      this.bridge.pushToast('err', (err as Error).message);
+      this.start.set(formatTime(clip.start));
+      this.end.set(formatTime(clip.end));
     }
   }
 }

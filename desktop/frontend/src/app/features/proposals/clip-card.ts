@@ -1,5 +1,5 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
-import { ClipItem } from '../../core/models/studio.models';
+import { CRITERIA, ClipItem } from '../../core/models/studio.models';
 import { IconComponent } from '../../shared/components/icon';
 
 @Component({
@@ -9,10 +9,11 @@ import { IconComponent } from '../../shared/components/icon';
   template: `
     <div
       class="clip-card"
-      [class.active]="active"
+      [class.active]="active" [class.other]="other"
       [style.animation-delay.ms]="index * 45"
       (click)="select.emit()">
       <div class="clip-head">
+        @if (!other) {
         <button
           type="button"
           class="ui-check"
@@ -23,6 +24,7 @@ import { IconComponent } from '../../shared/components/icon';
             <app-icon name="check" [size]="12" [stroke]="2.6" />
           }
         </button>
+        }
         <div style="flex:1; min-width:0">
           <div class="clip-title">{{ clip.title || 'Trecho sem título' }}</div>
           <div class="clip-meta">
@@ -33,6 +35,12 @@ import { IconComponent } from '../../shared/components/icon';
             <span class="tag tabular">{{ durationLabel }}</span>
           </div>
         </div>
+        @if (other) {
+          <button type="button" class="btn btn-sm" (click)="onToggle($event)">
+            <app-icon name="plus" [size]="12" />
+            Adicionar
+          </button>
+        }
       </div>
 
       @if (totalDuration > 0) {
@@ -41,6 +49,14 @@ import { IconComponent } from '../../shared/components/icon';
             class="clip-timeline-seg"
             [style.left.%]="timelineLeft"
             [style.width.%]="timelineWidth"></span>
+        </div>
+      }
+
+      @if (other && grades.length) {
+        <div class="clip-grades tabular">
+          @for (g of grades; track g.label) {
+            <span [class.low]="g.value < 7">{{ g.label }} {{ g.value }}</span>
+          }
         </div>
       }
 
@@ -54,11 +70,17 @@ export class ClipCardComponent {
   @Input({ required: true }) clip!: ClipItem;
   @Input() index = 0;
   @Input() active = false;
+  /** Below the minimum score: offers to add it instead of selecting it. */
+  @Input() other = false;
   @Input() totalDuration = 0;
   @Input() startLabel = '';
   @Input() endLabel = '';
   @Output() select = new EventEmitter<void>();
   @Output() toggleSelected = new EventEmitter<void>();
+
+  get grades(): { label: string; value: number }[] {
+    return CRITERIA.filter((c) => c.key in this.clip.criteria).map((c) => ({ label: c.label, value: this.clip.criteria[c.key] }));
+  }
 
   get durationLabel(): string {
     return `${Math.max(0, this.clip.end - this.clip.start).toFixed(1)}s`;

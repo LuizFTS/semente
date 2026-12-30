@@ -61,7 +61,7 @@ import { ToggleComponent } from '../../shared/components/toggle';
               <app-icon name="file-text" [size]="20" />
             </div>
             <div style="color: var(--text); font-weight: 500">Sem segmentos para exibir</div>
-            <div class="field-hint">Analise um vídeo no Estúdio ou ajuste o filtro de busca acima.</div>
+            <div class="field-hint">Analise um vídeo em Origem ou ajuste o filtro de busca acima.</div>
           </div>
         } @else {
           <div class="transcript-list">
@@ -76,15 +76,15 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 <button
                   type="button"
                   class="btn btn-ghost btn-sm"
-                  title="Usar este tempo como início manual"
-                  (click)="useAsManual.emit(seg)">
+                  title="Criar um corte a partir daqui"
+                  (click)="createClip.emit(seg)">
                   <app-icon name="scissors" [size]="13" />
                 </button>
               </div>
             }
           </div>
           <div class="field-hint" style="margin-top: 10px">
-            Quando a quantidade de palavras é mantida, os tempos originais ficam intactos. Ao adicionar ou remover palavras, o tempo é redistribuído no trecho.
+            As correções valem para os cortes cujas legendas você ainda não editou à mão. As palavras que não mudam mantêm o tempo original.
           </div>
         }
       </section>
@@ -94,7 +94,7 @@ import { ToggleComponent } from '../../shared/components/toggle';
 export class TranscriptViewComponent {
   @Input() activeClip: ClipItem | null = null;
   @Output() openFolder = new EventEmitter<void>();
-  @Output() useAsManual = new EventEmitter<TranscriptSegment>();
+  @Output() createClip = new EventEmitter<TranscriptSegment>();
 
   readonly search = signal('');
   readonly filterToClip = signal(false);

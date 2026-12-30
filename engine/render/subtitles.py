@@ -6,8 +6,8 @@ import platform
 from functools import lru_cache
 from pathlib import Path
 
-from engine.render.captions import Caption
 from engine.core.config import SubtitleStyle
+from engine.render.captions import Caption
 
 BUNDLED_FONT = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "Anton-Regular.ttf"
 
