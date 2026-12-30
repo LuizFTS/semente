@@ -33,7 +33,7 @@ A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **se
 ## Principais recursos
 
 ### Entrada e recorte de período
-- **YouTube ou arquivo local:** aceita qualquer URL suportada pelo `yt-dlp` ou vídeos locais (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`).
+- **YouTube ou arquivo local:** aceita qualquer URL suportada pelo `yt-dlp` ou vídeos locais (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`). Se o YouTube recusar o download (erro 403, por exemplo), o app tenta até 4 formas diferentes, avisa se a qualidade cair abaixo de 720p e para na hora com explicação se o vídeo for privado ou removido.
 - **Período da mensagem (opcional):** em cultos de 2 horas, defina início e fim (máscara `hh:mm:ss`, ex.: `00:45:00` até `01:35:00`) para transcrever e analisar apenas o período da pregação. Os tempos finais permanecem alinhados ao vídeo original.
 
 ### Transcrição e edição inline
@@ -46,10 +46,11 @@ A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **se
   - Alterações são salvas imediatamente em memória, no arquivo `.txt` e no cache local.
 
 ### Seleção de trechos
-- **Prompt ajustado para pregações da Palavra:** prioriza unidade de sentido completa (gancho forte e conclusão clara), fidelidade ao contexto bíblico/teológico, bordas limpas em pontuação final e metadados edificantes (título, motivo, descrição e hashtags).
+- **A mensagem inteira é avaliada:** a IA separa todos os trechos com ideia completa e depois dá nota de 0 a 10 a cada um em gancho, sentido completo, mensagem, impacto e clareza. O app calcula a média, com peso maior para gancho e sentido completo.
+- **Quantidade automática:** todo trecho com média a partir da nota mínima (8,5, ajustável em Origem) e nenhum critério abaixo de 7 vira proposta. Os demais ficam em **Outros trechos avaliados**, com as notas, e podem ser adicionados com um clique.
 - **IA local ou remota:** qualquer servidor **compatível com a API da OpenAI** (Ollama, LM Studio, llama.cpp) ou o **Google Gemini**.
-- **Sem IA:** um seletor offline pontua as frases da transcrição e sugere os trechos sem usar a rede. Ele também assume quando a IA falha.
-- **Resiliência:** transcrições longas são divididas em blocos com sobreposição, respostas JSON são validadas e tentadas novamente automaticamente em caso de erro.
+- **Sem IA:** um seletor offline separa e pontua os trechos sem usar a rede, em gancho, sentido completo, mensagem e clareza (impacto exige entender o texto). Ele também assume quando a IA falha, sem perder a transcrição.
+- **Resiliência:** transcrições longas são divididas em blocos com sobreposição e progresso por bloco, respostas JSON são validadas e tentadas novamente em caso de erro, respostas cortadas são pedidas de novo com mais espaço e cancelar interrompe a geração na hora. Se a IA errar a duração, o fim do corte vai para a frase completa mais adequada.
 - **Modo manual:** escolha diretamente início e fim, ou crie um corte a partir de uma frase da transcrição.
 
 ### Estúdio de edição
@@ -126,6 +127,7 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 ├── .env.example
 ├── output/                          # Vídeos e metadados gerados (ignorado pelo git)
 ├── docs/ROADMAP.md
+├── installer/                       # Instalador do Windows (build.py, semente.iss)
 ├── scripts/                         # Atalhos legados (maker.py, gui.py, cutvideo.py)
 ├── tests/                           # Testes do engine
 ├── engine/                          # Engine Python
@@ -166,6 +168,7 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
     ├── main.go                      # Janela e frontend embutido
     ├── app.go                       # Bindings Go, diálogos nativos e servidor de mídia
     ├── bridge.go                    # Ciclo de vida do processo Python
+    ├── updater.go                   # Atualização automática
     ├── build/                       # Ícones e binários
     └── frontend/src/app/
         ├── core/                    # Modelos, BridgeService e utilitários
@@ -175,11 +178,28 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 
 ---
 
+## Instalar o aplicativo (Windows)
+
+1. Baixe o `Semente-Instalador-X.exe` na página de [versões](https://github.com/LuizFTS/semente/releases/latest).
+2. Execute e siga os passos. Não pede administrador e já traz Python, FFmpeg e tudo o mais.
+
+O instalador não tem assinatura digital, então o Windows pode mostrar "O Windows protegeu o computador". Clique em **Mais informações → Executar assim mesmo**.
+
+- **Atualizações:** ao abrir, o app procura uma versão nova, baixa em segundo plano e mostra um aviso com o botão **Reiniciar e atualizar**. Nada é instalado sem o seu clique.
+- **Vídeos prontos:** vão para a pasta `Vídeos\Semente`, que pode ser trocada em **Origem**.
+- **Primeira transcrição:** baixa o modelo do Whisper, então demora mais.
+- **Configurações:** tudo é feito dentro do app. O arquivo `.env` descrito abaixo só vale para quem roda a partir do código.
+
+As próximas seções são para rodar ou modificar o projeto a partir do código.
+
+---
+
 ## Pré-requisitos
 
 ### Para o engine Python / CLI
 - **Python 3.10+**
 - **FFmpeg** e **ffprobe** no `PATH` (recomendado build completo com `libass` / filtro `ass`)
+- **[Deno](https://deno.com)** no `PATH`, usado pelo `yt-dlp` para baixar do YouTube
 - Opcional: um servidor de IA local compatível com a API da OpenAI (Ollama, LM Studio, llama.cpp) ou uma chave do **Google Gemini**. Sem nenhum dos dois, use o modo sem IA.
 
 ### Adicional para compilar o app desktop (Wails + Angular)
@@ -193,7 +213,7 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 
 ---
 
-## Instalação
+## Instalação a partir do código
 
 ### 1. Engine Python
 
@@ -226,13 +246,13 @@ cd desktop
 wails build
 ```
 
-O executável será gerado em `desktop/build/bin/semente.exe`. Ele usa o engine e o `.venv` desta pasta, então não funciona se for movido para fora do projeto.
+O executável será gerado em `desktop/build/bin/semente.exe`. Ele usa o engine e o `.venv` desta pasta, então não funciona se for movido para fora do projeto, e não se atualiza sozinho. Para gerar um instalador, veja [Desenvolvimento](#desenvolvimento).
 
 ### 4. Configurar a IA
 
 Em **Configurações → Inteligência Artificial**, escolha uma opção:
 
-- **IA local:** informe o endereço do servidor e o modelo. Os botões preenchem o endereço padrão de cada programa, e **Testar conexão** confirma se o servidor responde.
+- **IA local:** informe o endereço do servidor (com ou sem `/v1`) e o modelo. Os botões preenchem o endereço padrão de cada programa, e **Testar conexão** confirma se o servidor responde. Outros servidores também funcionam, mesmo os que não listam modelos: basta aceitarem `POST /v1/chat/completions` no formato da OpenAI.
 
   | Programa | Endereço |
   |---|---|
@@ -251,7 +271,7 @@ OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=nome-do-modelo
 ```
 
-Se o modelo local tiver pouco contexto, diminua `MAX_TRANSCRIPT_CHARS`.
+A transcrição vai em blocos de 10.000 letras, cerca de 5 mil tokens cada um, um pedido por vez. Se o contexto do modelo for menor que 8 mil tokens, diminua `MAX_TRANSCRIPT_CHARS`. Cancelar a análise fecha a conexão, para o servidor parar de gerar.
 
 ---
 
@@ -300,9 +320,12 @@ semente "https://www.youtube.com/watch?v=VIDEO_ID"
 semente video.mp4 --range-start 45:00 --range-end 1:35:00 -n 4
 semente video.mp4 --start 12:00 --end 13:05 --grade soft_light
 semente video.mp4 --whisper-model small --lang pt --encoder auto -y
+semente video.mp4 --min-score 8.0
 semente video.mp4 --backend none -n 3
 semente --help
 ```
+
+Por padrão, a CLI seleciona todos os trechos que alcançam a nota mínima (`--min-score`, padrão `8.5`). Use `-n N` (`--count N`) para pegar apenas os N melhores, independente da nota.
 
 ### Interface Tkinter legada
 
@@ -325,12 +348,13 @@ python scripts/gui.py
 | `OPENAI_BASE_URL` | `http://localhost:11434/v1` | Endpoint compatível com OpenAI |
 | `OPENAI_MODEL` | `qwen3:30b` | Nome do modelo no servidor local/remoto |
 | `OPENAI_API_KEY` | `none` | Chave, se exigida pelo servidor |
+| `MIN_CLIP_SCORE` | `8.5` | Nota mínima para um trecho ser sugerido, de 0 a 10 |
 | `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Limite de caracteres por bloco |
 
 ### Transcrição, cache e projetos
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `WHISPER_ENGINE` | `openai-whisper` | `faster-whisper` ou `openai-whisper` |
+| `WHISPER_ENGINE` | `faster-whisper`, se instalado | `faster-whisper` ou `openai-whisper` |
 | `WHISPER_MODEL` | `base` | `tiny`, `base`, `small`, `medium`, `large-v3`, `turbo` |
 | `WHISPER_LANGUAGE` | auto | Idioma falado (ex.: `pt`) |
 | `USE_WHISPER_API` | `false` | Usa servidor `whisper.cpp` |
@@ -376,7 +400,7 @@ python scripts/gui.py
 
 ## Arquivos gerados
 
-Cada execução salva em `output/` (a pasta pode ser trocada em **Origem**):
+Cada execução salva em `output/`, ou em `Vídeos\Semente` no app instalado (a pasta pode ser trocada em **Origem**):
 - `<título do corte>.mp4`: vídeo vertical pronto para upload.
 - `<título do corte>.json`: título, descrição, hashtags, motivo, nota e tempos do trecho.
 - `<título do vídeo>-transcricao.txt`: origem e transcrição completa, atualizada quando você edita na aba **Transcrição**.
@@ -389,7 +413,7 @@ Um vídeo já renderizado não é sobrescrito: o próximo com o mesmo título re
 
 - **Erro de FFmpeg / `ass` não encontrado:** instale um build completo do FFmpeg (ex.: Gyan.FFmpeg full build no Windows) com suporte a `libass` e confirme com `ffmpeg -filters`.
 - **Transcrição lenta na CPU:** troque `WHISPER_MODEL` para `small` (ou `tiny`/`base`) e defina `WHISPER_LANGUAGE=pt`.
-- **A IA local não responde:** use **Testar conexão** em **Configurações**. O servidor precisa estar rodando, e o endereço costuma terminar em `/v1`.
+- **A IA local não responde:** use **Testar conexão** em **Configurações**. O servidor precisa estar rodando, e o endereço costuma terminar em `/v1`. O teste corrige sozinho um endereço sem `/v1` ou com `/chat/completions` no fim.
 - **O vídeo não toca na prévia:** formatos que o WebView2 não abre são convertidos para uma cópia leve só do trecho. O render continua usando o original.
 - **Timeout na API do Gemini:** o timeout é de 120s para evitar travamento infinito. Basta clicar em **Transcrever e analisar** novamente: o vídeo e a transcrição já ficam em cache por 2 dias.
 - **Ícone antigo na barra de tarefas (Windows):** feche eventuais executáveis `-dev.exe` antigos e abra `desktop/build/bin/semente.exe` (ou reinicie `wails dev`).
@@ -400,7 +424,7 @@ Um vídeo já renderizado não é sobrescrito: o próximo com o mesmo título re
 
 ```powershell
 pip install -e ".[dev,smartcrop]"
-ruff check engine tests
+ruff check engine tests installer
 pytest
 
 cd desktop/frontend
@@ -413,7 +437,22 @@ go vet ./...
 go test ./...
 ```
 
-Os testes não usam seus projetos nem o seu cache. Os comandos `go` precisam do frontend compilado, porque o app o embute. O CI roda tudo isso a cada push na `main` e em cada pull request.
+Os testes não usam seus projetos nem o seu cache. Os comandos `go` precisam do frontend compilado, porque o app o embute. O CI roda tudo isso em cada pull request.
+
+### Publicar uma versão
+
+Cada commit na `main` vira uma versão nova: o GitHub Actions testa, gera os instaladores e publica em [Releases](https://github.com/LuizFTS/semente/releases). Commits que só mudam documentação não publicam nada.
+
+- **Número da versão:** `X.Y` vem de `engine/__init__.py`, e o último número cresce sozinho a cada publicação.
+- **Tamanho da atualização:** quem já tem o app baixa só o que muda entre versões. O instalador completo só é baixado de novo quando mudam `installer/runtime.json` ou `installer/requirements.txt` (Python, FFmpeg, Deno e bibliotecas).
+- **YouTube parou de baixar?** Cada publicação leva o `yt-dlp` mais recente. Rode o workflow **Release** pelo botão **Run workflow**, sem precisar de commit.
+- **O repositório precisa ser público** para os apps instalados encontrarem as atualizações.
+
+Para gerar os instaladores no seu computador (ficam em `dist/release/`):
+
+```powershell
+python installer/build.py --version 0.3.0
+```
 
 O que já foi feito e o que vem depois está em [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -426,4 +465,4 @@ O motor base evoluiu a partir do projeto original open source [miscoshorts-ai](h
 Distribuído sob [licença MIT](LICENSE). Componentes de terceiros mantêm as próprias licenças:
 - Fonte Anton: [SIL Open Font License](engine/assets/fonts/OFL.txt).
 - Detector de rosto YuNet: [MIT](engine/assets/models/YUNET-LICENSE.txt).
-- [JASSUB](https://github.com/ThaUnknown/jassub) (`libass` no navegador), instalado pelo npm e embutido no app compilado: código sob MIT; as bibliotecas compiladas nele têm licenças próprias, incluindo LGPL 2.1. Confira os termos antes de distribuir o executável.
+- [JASSUB](https://github.com/ThaUnknown/jassub) (`libass` no navegador), instalado pelo npm e embutido no app compilado: código sob MIT; as bibliotecas compiladas nele têm licenças próprias, incluindo LGPL 2.1. A lista completa do que vai no instalador está em [installer/licenses/TERCEIROS.txt](installer/licenses/TERCEIROS.txt).

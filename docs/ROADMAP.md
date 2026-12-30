@@ -1,6 +1,6 @@
 # Roadmap do Semente
 
-Escrito em 29/12/2026. **Situação: fases 0, 1 e 2 implementadas; fases 3, 4 e 5 em aberto.**
+Escrito em 29/12/2026. **Situação: fases 0, 1 e 2 implementadas, e o instalador da fase 5 também. O restante está em aberto.**
 
 As seções 1 e 2 descrevem o projeto como ele era antes dessas fases. As medições foram feitas em um PC com encoder `h264_amf` e um vídeo real: EBD, 1080p a 60 fps, 1h29.
 
@@ -47,7 +47,7 @@ Todos os sete foram resolvidos nas fases 0 a 2.
 
 ### Outros problemas
 
-Os itens 8, 9 e 12 foram resolvidos. O 10 também, exceto por testes das telas do app. O 11 melhorou (veja a fase 0), e o 13 continua em aberto.
+Os itens 8, 9 e 12 foram resolvidos. O 10 também, exceto por testes das telas do app. O 11 melhorou (veja a fase 0), e o 13 foi resolvido pelo instalador (fase 5).
 
 | # | Problema | Evidência |
 |---|---|---|
@@ -118,7 +118,7 @@ O esforço é o meu tempo estimado para escrever e testar. Não inclui a sua val
 | 2 | Estúdio de edição | Feita | 1 |
 | 3 | Edição avançada | ~40 min | 2 |
 | 4 | Escolha de trechos melhor | ~30 min | 1 |
-| 5 | Exportação e distribuição | ~30 min, sem instalador | 2 |
+| 5 | Exportação e distribuição | Instalador feito; falta o resto | 2 |
 
 ### Fase 0: base confiável ✔
 
@@ -181,7 +181,8 @@ Vale a decisão 3: automatizar sem IA ou com a IA local. Os itens que dependem d
 
 - [ ] Fila de render em segundo plano, para editar um corte enquanto outro renderiza.
 - [ ] Formatos 1:1 e 16:9, `.srt` e capa.
-- [ ] Instalador que não dependa da pasta do projeto (13).
+- [x] Instalador que não dependa da pasta do projeto (13), com atualização automática a cada commit na `main`.
+- [ ] Assinatura digital do instalador, para o Windows não mostrar o alerta de segurança.
 - [ ] Aposentar MoviePy e a interface Tkinter, que tem 1.687 linhas e não terá o estúdio.
 - [ ] Opcional: publicação direta no YouTube.
 
@@ -201,7 +202,7 @@ Vale a decisão 3: automatizar sem IA ou com a IA local. Os itens que dependem d
 | # | Pergunta | Decisão |
 |---|---|---|
 | 1 | O estúdio é obrigatório? | **Não.** Ele abre com o resultado pronto: está bom, renderiza |
-| 2 | O app será distribuído? | Uso próprio por enquanto, com o código público no GitHub. O instalador fica na fase 5 |
+| 2 | O app será distribuído? | **Sim**, por instalador no GitHub, com atualização automática |
 | 3 | Como automatizar? | Sem IA ou com uma IA local, configurada por um endereço. Sem criar mais recursos que dependam de IA |
 
 ### Em aberto
@@ -211,4 +212,3 @@ Vale a decisão 3: automatizar sem IA ou com a IA local. Os itens que dependem d
 | 4 | O MoviePy e o Tkinter podem sair? | **Sim**, na fase 5. Até lá ficam congelados |
 | 5 | Por quanto tempo guardar os vídeos dos projetos? | Até o projeto ser apagado, que é como funciona hoje. Falta mostrar o espaço ocupado |
 | 6 | O que vem agora: fase 3, 4 ou 5? | **Fase 3**, começando pelo corte por texto e pelo layout dividido |
-| 7 | Distribuir o `.exe` pronto? | Rever antes a licença das bibliotecas embutidas no JASSUB (LGPL e outras) |

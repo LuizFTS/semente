@@ -35,7 +35,7 @@ The interface is in Brazilian Portuguese, so this guide keeps the names shown on
 ## Key Features
 
 ### Input and Time-Range Slicing
-- **YouTube or local files:** supports any URL handled by `yt-dlp` as well as local videos (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`).
+- **YouTube or local files:** supports any URL handled by `yt-dlp` as well as local videos (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`). If YouTube refuses the download (error 403, for example), the app tries up to 4 different ways, warns if quality drops below 720p, and stops immediately with an explanation if the video is private or removed.
 - **Optional message time range:** for 2-hour services, set start and end times (`hh:mm:ss` masked input, e.g. `00:45:00` to `01:35:00`) so only the sermon audio is transcribed and analyzed. Output timestamps remain aligned with the original video.
 
 ### Transcription and Inline Editing
@@ -48,10 +48,11 @@ The interface is in Brazilian Portuguese, so this guide keeps the names shown on
   - Edits persist in memory, in the `.txt` output, and in the local cache.
 
 ### Clip Selection
-- **Sermon-aware prompt:** prioritizes complete thoughts (strong opening hook and clear conclusion), theological/contextual fidelity, clean sentence-ending boundaries, and uplifting metadata (title, reason, description, and hashtags).
+- **The whole message is graded:** the AI separates every passage with a complete idea, then grades each one from 0 to 10 on hook, completeness, message, impact, and clarity. The app computes the average, with more weight on hook and completeness.
+- **Automatic quantity:** every passage that averages at least the minimum score (8.5, adjustable in Origem) with no criterion below 7 becomes a proposal. The rest stay under **Outros trechos avaliados** (other graded passages) with their grades and can be added with one click.
 - **Local or remote AI:** any **OpenAI-compatible** server (Ollama, LM Studio, llama.cpp) or **Google Gemini**.
-- **No AI:** an offline picker scores the transcript's sentences and suggests clips without using the network. It also takes over when the AI fails.
-- **Resilience:** chunks long transcripts with overlap, validates JSON responses, and retries automatically on invalid outputs.
+- **No AI:** an offline picker separates and grades passages without using the network, on hook, completeness, message, and clarity (impact requires understanding the text). It also takes over when the AI fails, without losing the transcript.
+- **Resilience:** long transcripts are split into overlapping chunks with per-chunk progress, JSON responses are validated and retried on error, truncated responses are requested again with more room, and cancelling stops generation immediately. If the AI gets the duration wrong, the clip's end moves to the most suitable complete sentence.
 - **Manual mode:** pick start and end times directly, or create a clip from a sentence in the transcript.
 
 ### Editing Studio
@@ -128,6 +129,7 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 ├── .env.example
 ├── output/                          # Generated videos and metadata (gitignored)
 ├── docs/ROADMAP.md                  # In Portuguese
+├── installer/                       # Windows installer (build.py, semente.iss)
 ├── scripts/                         # Legacy launchers (maker.py, gui.py, cutvideo.py)
 ├── tests/                           # Engine tests
 ├── engine/                          # Python engine
@@ -168,6 +170,7 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
     ├── main.go                      # Window and embedded frontend
     ├── app.go                       # Go bindings, native dialogs, and media server
     ├── bridge.go                    # Python process manager
+    ├── updater.go                   # Automatic updates
     ├── build/                       # Icons and binaries
     └── frontend/src/app/
         ├── core/                    # Models, BridgeService, utilities
@@ -177,11 +180,28 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 
 ---
 
+## Install the App (Windows)
+
+1. Download `Semente-Instalador-X.exe` from the [releases](https://github.com/LuizFTS/semente/releases/latest) page.
+2. Run it and follow the steps. It needs no administrator rights and brings Python, FFmpeg, and everything else.
+
+The installer is not digitally signed, so Windows may show "Windows protected your PC". Click **More info → Run anyway**.
+
+- **Updates:** when it opens, the app looks for a new version, downloads it in the background, and shows a notice with a **Reiniciar e atualizar** (restart and update) button. Nothing is installed until you click.
+- **Finished videos:** go to `Videos\Semente`, which can be changed in **Origem**.
+- **First transcription:** downloads the Whisper model, so it takes longer.
+- **Settings:** everything is done inside the app. The `.env` file described below is only for running from source.
+
+The next sections are for running or changing the project from source.
+
+---
+
 ## Prerequisites
 
 ### Python Engine / CLI
 - **Python 3.10+**
 - **FFmpeg** and **ffprobe** on your `PATH` (full build with `libass` / `ass` filter recommended)
+- **[Deno](https://deno.com)** on your `PATH`, used by `yt-dlp` to download from YouTube
 - Optional: a local AI server compatible with the OpenAI API (Ollama, LM Studio, llama.cpp) or a **Google Gemini** key. With neither, use the no-AI mode.
 
 ### Additional for Building the Desktop App (Wails + Angular)
@@ -195,7 +215,7 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 
 ---
 
-## Installation
+## Installation from Source
 
 ### 1. Python Engine
 
@@ -228,13 +248,13 @@ cd desktop
 wails build
 ```
 
-The executable is built at `desktop/build/bin/semente.exe`. It uses the engine and the `.venv` in this folder, so it does not work if moved out of the project.
+The executable is built at `desktop/build/bin/semente.exe`. It uses the engine and the `.venv` in this folder, so it does not work if moved out of the project, and it does not update itself. To create an installer, see [Development](#development).
 
 ### 4. Configure the AI
 
 In **Configurações → Inteligência Artificial**, pick one option:
 
-- **IA local** (local AI): enter the server address and the model. The shortcuts fill in each program's default address, and **Testar conexão** (test connection) checks that the server answers.
+- **IA local** (local AI): enter the server address (with or without `/v1`) and the model. The shortcuts fill in each program's default address, and **Testar conexão** (test connection) checks that the server answers. Other servers work too, even ones that do not list models, as long as they accept `POST /v1/chat/completions` in the OpenAI format.
 
   | Program | Address |
   |---|---|
@@ -253,7 +273,7 @@ OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=model-name
 ```
 
-If your local model has a small context window, lower `MAX_TRANSCRIPT_CHARS`.
+The transcript is sent in chunks of 10,000 characters, about 5,000 tokens each, one request at a time. If your model's context is smaller than 8,000 tokens, lower `MAX_TRANSCRIPT_CHARS`. Cancelling an analysis closes the connection, so the server can stop generating.
 
 ---
 
@@ -302,9 +322,12 @@ semente "https://www.youtube.com/watch?v=VIDEO_ID"
 semente video.mp4 --range-start 45:00 --range-end 1:35:00 -n 4
 semente video.mp4 --start 12:00 --end 13:05 --grade soft_light
 semente video.mp4 --whisper-model small --lang pt --encoder auto -y
+semente video.mp4 --min-score 8.0
 semente video.mp4 --backend none -n 3
 semente --help
 ```
+
+By default, the CLI selects every passage that reaches the minimum score (`--min-score`, default `8.5`). Use `-n N` (`--count N`) to keep only the top `N` regardless of score.
 
 ### Legacy Tkinter GUI
 
@@ -327,12 +350,13 @@ python scripts/gui.py
 | `OPENAI_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible base URL |
 | `OPENAI_MODEL` | `qwen3:30b` | Model name exposed by your server |
 | `OPENAI_API_KEY` | `none` | API key if required by the server |
+| `MIN_CLIP_SCORE` | `8.5` | Minimum score for a clip to be suggested, 0 to 10 |
 | `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Max characters per chunk |
 
 ### Transcription, Cache, and Projects
 | Variable | Default | Description |
 |---|---|---|
-| `WHISPER_ENGINE` | `openai-whisper` | `faster-whisper` or `openai-whisper` |
+| `WHISPER_ENGINE` | `faster-whisper`, if installed | `faster-whisper` or `openai-whisper` |
 | `WHISPER_MODEL` | `base` | `tiny`, `base`, `small`, `medium`, `large-v3`, `turbo` |
 | `WHISPER_LANGUAGE` | auto | Spoken language (e.g. `pt`, `en`) |
 | `USE_WHISPER_API` | `false` | Use a `whisper.cpp` server |
@@ -378,7 +402,7 @@ python scripts/gui.py
 
 ## Output Files
 
-Every run saves into `output/` (the folder can be changed in **Origem**):
+Every run saves into `output/`, or `Videos\Semente` in the installed app (the folder can be changed in **Origem**):
 - `<clip title>.mp4`: vertical Short ready to upload.
 - `<clip title>.json`: title, description, hashtags, reason, score, and timestamps.
 - `<video title>-transcricao.txt`: source and full transcript, updated when you edit it in the **Transcrição** tab.
@@ -391,7 +415,7 @@ A rendered video is not overwritten: the next one with the same title gets a num
 
 - **FFmpeg / missing `ass` filter:** install a full FFmpeg build (e.g. Gyan.FFmpeg full build on Windows) compiled with `libass` and verify with `ffmpeg -filters`.
 - **Slow transcription on CPU:** switch `WHISPER_MODEL` to `small` (or `tiny`/`base`) and set `WHISPER_LANGUAGE=pt`.
-- **The local AI does not answer:** use **Testar conexão** in **Configurações**. The server must be running, and the address usually ends in `/v1`.
+- **The local AI does not answer:** use **Testar conexão** in **Configurações**. The server must be running, and the address usually ends in `/v1`. The test fixes an address that lacks `/v1` or ends in `/chat/completions` by itself.
 - **The video does not play in the preview:** formats WebView2 cannot open are converted into a light copy of just that part. Rendering still uses the original.
 - **Gemini API timeout:** requests time out cleanly after 120s instead of hanging forever. Re-run **Transcrever e analisar** to reuse the 2-day video and transcript cache immediately.
 - **Old Wails taskbar icon on Windows:** close any previously running `*-dev.exe` binary and launch `desktop/build/bin/semente.exe` (or restart `wails dev`).
@@ -402,7 +426,7 @@ A rendered video is not overwritten: the next one with the same title gets a num
 
 ```powershell
 pip install -e ".[dev,smartcrop]"
-ruff check engine tests
+ruff check engine tests installer
 pytest
 
 cd desktop/frontend
@@ -415,7 +439,22 @@ go vet ./...
 go test ./...
 ```
 
-Tests never touch your projects or your cache. The `go` commands need the built frontend, because the app embeds it. CI runs all of this on every push to `main` and on every pull request.
+Tests never touch your projects or your cache. The `go` commands need the built frontend, because the app embeds it. CI runs all of this on every pull request.
+
+### Publishing a Version
+
+Every commit on `main` becomes a new version: GitHub Actions tests it, builds the installers, and publishes them in [Releases](https://github.com/LuizFTS/semente/releases). Commits that only change documentation publish nothing.
+
+- **Version number:** `X.Y` comes from `engine/__init__.py`, and the last number grows by itself with every release.
+- **Update size:** installed copies download only what changes between versions. The full installer is downloaded again only when `installer/runtime.json` or `installer/requirements.txt` change (Python, FFmpeg, Deno, and libraries).
+- **YouTube downloads stopped working?** Every release ships the latest `yt-dlp`. Start the **Release** workflow with the **Run workflow** button; no commit is needed.
+- **The repository must be public** for installed copies to find updates.
+
+To build the installers on your computer (they go to `dist/release/`):
+
+```powershell
+python installer/build.py --version 0.3.0
+```
 
 What is done and what comes next is in [docs/ROADMAP.md](docs/ROADMAP.md) (in Portuguese).
 
@@ -428,4 +467,4 @@ The core engine evolved from the open-source [miscoshorts-ai](https://github.com
 Licensed under the [MIT License](LICENSE). Third-party components keep their own licenses:
 - Anton font: [SIL Open Font License](engine/assets/fonts/OFL.txt).
 - YuNet face detector: [MIT](engine/assets/models/YUNET-LICENSE.txt).
-- [JASSUB](https://github.com/ThaUnknown/jassub) (`libass` in the browser), installed from npm and embedded in the built app: MIT code; the libraries compiled into it have their own licenses, including LGPL 2.1. Check the terms before distributing the executable.
+- [JASSUB](https://github.com/ThaUnknown/jassub) (`libass` in the browser), installed from npm and embedded in the built app: MIT code; the libraries compiled into it have their own licenses, including LGPL 2.1. The full list of what the installer contains is in [installer/licenses/TERCEIROS.txt](installer/licenses/TERCEIROS.txt) (in Portuguese).
