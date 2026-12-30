@@ -59,6 +59,28 @@ import { ToggleComponent } from './toggle';
     </div>
     @for (t of toggles; track t.key) {
       <app-toggle [label]="t.label" [checked]="style[t.key]" (checkedChange)="set(t.key, $event)" />
+      @if (t.key === 'animate' && style.animate) {
+        <div class="grid-auto" style="margin: 8px 0 14px">
+          <app-slider
+            label="Intensidade do pop"
+            [min]="2"
+            [max]="50"
+            [step]="1"
+            [decimals]="0"
+            suffix="%"
+            [value]="(style.pop_scale - 1) * 100"
+            (valueChange)="styleChange.emit({ pop_scale: 1 + $event / 100 })" />
+          <app-slider
+            label="Duração do pop"
+            [min]="40"
+            [max]="600"
+            [step]="10"
+            [decimals]="0"
+            suffix=" ms"
+            [value]="style.pop_ms"
+            (valueChange)="styleChange.emit({ pop_ms: $event })" />
+        </div>
+      }
     }
   `,
 })

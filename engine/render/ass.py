@@ -178,10 +178,14 @@ def _format_dialogue_words(
         if i == active_idx:
             tags: list[str] = []
             if style.animate and word_dur_ms >= 80:
-                t1 = min(60, max(25, int(word_dur_ms * 0.35)))
-                t2 = min(130, max(t1 + 20, int(word_dur_ms * 0.65)))
+                # The word shrinks from its peak to 100%, always settling before the next word.
+                t2 = min(style.pop_ms, int(word_dur_ms * 0.9))
+                t1 = int(t2 * 0.46)
+                peak = round(style.pop_scale * 100)
+                mid = round(100 + (peak - 100) / 2)
                 tags.append(
-                    f"\\fscx112\\fscy112\\t(0,{t1},\\fscx106\\fscy106)\\t({t1},{t2},\\fscx100\\fscy100)"
+                    f"\\fscx{peak}\\fscy{peak}\\t(0,{t1},\\fscx{mid}\\fscy{mid})"
+                    f"\\t({t1},{t2},\\fscx100\\fscy100)"
                 )
             if style.pill:
                 # Strong highlight border creates a solid badge behind the active word.
@@ -221,7 +225,7 @@ def build_ass(
     shadow = max(2, int(round(font_size * 0.06))) if style.shadow else 0
     margin_h = max(24, int(round(width * 0.07)))
     max_text_width = max(100.0, float(width - 2 * margin_h))
-    pop_scale = 1.12 if style.animate else 1.0
+    pop_scale = style.pop_scale if style.animate else 1.0
     # Alignment 5 = middle-center anchored at exact (width/2, height * style.position).
     pos_x = width // 2
     pos_y = int(round(height * style.position))

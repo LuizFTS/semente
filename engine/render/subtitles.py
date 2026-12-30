@@ -97,8 +97,9 @@ def render_caption(
     ascent, descent = font.getmetrics()
     line_h = int((ascent + descent) * 1.08)
     # Extra vertical margin so popped words, pills and drop shadows never clip.
-    pad_top = int(base_size * 0.35) + stroke
-    pad_bottom = int(base_size * 0.35) + stroke + (max(2, int(base_size * 0.12)) if style.shadow else 0)
+    pad = max(0.35, style.pop_scale - 1.0) if style.animate else 0.35
+    pad_top = int(base_size * pad) + stroke
+    pad_bottom = int(base_size * pad) + stroke + (max(2, int(base_size * 0.12)) if style.shadow else 0)
     img_h = line_h * len(lines) + pad_top + pad_bottom
 
     fg = Image.new("RGBA", (width, img_h), (0, 0, 0, 0))
@@ -185,17 +186,18 @@ def render_caption(
     return np.array(out)
 
 
-def _word_keyframes(dur: float, animate: bool) -> list[tuple[float, float, float, float]]:
+def _word_keyframes(dur: float, style: SubtitleStyle) -> list[tuple[float, float, float, float]]:
     """Return ``[(offset_s, seg_dur, scale, offset_y), ...]`` for one spoken word."""
-    if not animate or dur < 0.08:
+    if not style.animate or dur < 0.08:
         return [(0.0, dur, 1.0, 0.0)]
-    t1 = min(0.055, dur * 0.35)
-    t2 = min(0.115, dur * 0.65)
-    frames = [(0.0, t1, 1.18, -6.0)]
+    pop = style.pop_scale - 1.0
+    t2 = min(style.pop_ms / 1000, dur * 0.9)
+    t1 = t2 * 0.46
+    frames = [(0.0, t1, 1.0 + pop * 1.5, -50.0 * pop)]
     if t2 > t1:
-        frames.append((t1, t2 - t1, 1.08, -2.0))
+        frames.append((t1, t2 - t1, 1.0 + pop * 0.67, -17.0 * pop))
     if dur > t2:
-        frames.append((t2, dur - t2, 1.03, 0.0))
+        frames.append((t2, dur - t2, 1.0 + pop * 0.25, 0.0))
     return frames
 
 
@@ -213,7 +215,7 @@ def caption_clips(captions: list[Caption], video_size: tuple[int, int], style: S
             dur = end - start
             if dur <= 0:
                 continue
-            for rel_t, kf_dur, scale, offset_y in _word_keyframes(dur, style.animate):
+            for rel_t, kf_dur, scale, offset_y in _word_keyframes(dur, style):
                 if kf_dur <= 0:
                     continue
                 frame = render_caption(

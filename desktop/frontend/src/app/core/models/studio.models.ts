@@ -9,6 +9,8 @@ export interface SubtitleStyle {
   max_words: number;
   uppercase: boolean;
   animate: boolean;
+  pop_scale: number;
+  pop_ms: number;
   shadow: boolean;
   pill: boolean;
 }
@@ -147,6 +149,8 @@ export function defaultSettings(): Settings {
       max_words: 3,
       uppercase: true,
       animate: true,
+      pop_scale: 1.12,
+      pop_ms: 130,
       shadow: true,
       pill: false,
     },

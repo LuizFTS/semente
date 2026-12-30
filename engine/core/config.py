@@ -55,8 +55,14 @@ class SubtitleStyle:
     max_words: int = 3
     uppercase: bool = True
     animate: bool = True  # pop/scale animation when each word is spoken
+    pop_scale: float = 1.12  # size the spoken word starts at, 1.0 .. 1.5
+    pop_ms: int = 130  # time the word takes to settle back to its normal size, 40 .. 600
     shadow: bool = True  # soft drop shadow behind text
     pill: bool = False  # rounded highlight box behind the active word
+
+    def __post_init__(self) -> None:
+        self.pop_scale = min(1.5, max(1.0, self.pop_scale))
+        self.pop_ms = min(600, max(40, self.pop_ms))
 
 
 @dataclass
@@ -86,6 +92,8 @@ def subtitles_from_dict(raw: dict[str, Any] | None, base: SubtitleStyle | None =
         max_words=max(1, int(raw.get("max_words", base.max_words))),
         uppercase=bool(raw.get("uppercase", base.uppercase)),
         animate=bool(raw.get("animate", base.animate)),
+        pop_scale=float(raw.get("pop_scale", base.pop_scale)),
+        pop_ms=int(raw.get("pop_ms", base.pop_ms)),
         shadow=bool(raw.get("shadow", base.shadow)),
         pill=bool(raw.get("pill", base.pill)),
     )
@@ -176,6 +184,8 @@ class Settings:
             max_words=_env_int("SUBTITLE_WORDS", SubtitleStyle.max_words),
             uppercase=_env_bool("SUBTITLE_UPPERCASE", SubtitleStyle.uppercase),
             animate=_env_bool("SUBTITLE_ANIMATE", SubtitleStyle.animate),
+            pop_scale=_env_float("SUBTITLE_POP_SCALE", SubtitleStyle.pop_scale),
+            pop_ms=_env_int("SUBTITLE_POP_MS", SubtitleStyle.pop_ms),
             shadow=_env_bool("SUBTITLE_SHADOW", SubtitleStyle.shadow),
             pill=_env_bool("SUBTITLE_PILL", SubtitleStyle.pill),
         )

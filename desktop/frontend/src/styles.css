@@ -581,6 +581,7 @@ input[type="number"] {
 }
 
 .ui-time-clear {
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -974,6 +975,7 @@ input[type="number"] {
 }
 
 .ui-check {
+  padding: 0;
   width: 18px;
   height: 18px;
   border-radius: 5px;
@@ -984,6 +986,7 @@ input[type="number"] {
   flex-shrink: 0;
   margin-top: 2px;
   color: var(--bg);
+  cursor: pointer;
   transition: all 0.15s var(--ease-spring);
 }
 
@@ -1252,7 +1255,18 @@ input[type="number"] {
   margin: 0 3px;
   padding: 1px 5px;
   border-radius: 5px;
-  transition: transform 0.16s var(--ease-spring), color 0.12s ease, background 0.12s ease;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+/* Same movement as the render: starts at the peak and settles to the normal size. */
+.preview-word.pop {
+  animation: wordPop var(--pop-time) linear;
+}
+
+@keyframes wordPop {
+  from {
+    transform: scale(var(--pop-scale));
+  }
 }
 
 .preview-progress {

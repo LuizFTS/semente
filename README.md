@@ -393,6 +393,8 @@ python scripts/gui.py
 | `SUBTITLE_STROKE_COLOR` | `black` | Cor do contorno |
 | `SUBTITLE_UPPERCASE` | `true` | Texto em maiúsculas |
 | `SUBTITLE_ANIMATE` | `true` | Animação pop/escala na palavra ativa |
+| `SUBTITLE_POP_SCALE` | `1.12` | Intensidade da animação: tamanho inicial da palavra (`1` a `1.5`) |
+| `SUBTITLE_POP_MS` | `130` | Duração da animação em milissegundos (`40` a `600`) |
 | `SUBTITLE_SHADOW` | `true` | Sombra suave |
 | `SUBTITLE_PILL` | `false` | Caixa de destaque atrás da palavra ativa |
 

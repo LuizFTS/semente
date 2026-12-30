@@ -347,7 +347,9 @@ import { ToggleComponent } from '../../shared/components/toggle';
                   class="preview-word"
                   [style.color]="getPreviewColor(activeWord() === i)"
                   [style.background]="bridge.settings().subtitles.pill && activeWord() === i ? bridge.settings().subtitles.highlight : 'transparent'"
-                  [style.transform]="bridge.settings().subtitles.animate && activeWord() === i ? 'scale(1.16) translateY(-2px)' : 'scale(1)'">
+                  [class.pop]="bridge.settings().subtitles.animate && activeWord() === i"
+                  [style.--pop-scale]="bridge.settings().subtitles.pop_scale"
+                  [style.--pop-time]="bridge.settings().subtitles.pop_ms + 'ms'">
                   {{ w }}
                 </span>
               }

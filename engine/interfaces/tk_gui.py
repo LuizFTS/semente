@@ -176,6 +176,8 @@ class MiscoshortsApp:
         self.var_sub_stroke_color = tk.StringVar(value="black")
         self.var_sub_uppercase = tk.BooleanVar(value=True)
         self.var_sub_animate = tk.BooleanVar(value=True)
+        self.var_sub_pop_scale = tk.StringVar(value="1.12")
+        self.var_sub_pop_ms = tk.StringVar(value="130")
         self.var_sub_shadow = tk.BooleanVar(value=True)
         self.var_sub_pill = tk.BooleanVar(value=False)
 
@@ -763,6 +765,10 @@ class MiscoshortsApp:
             text="Animar palavra ativa (pop/escala)",
             variable=self.var_sub_animate,
         ).pack(side="left", padx=(0, 14))
+        ttk.Label(sub_fx, text="Escala (1–1,5):", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(sub_fx, textvariable=self.var_sub_pop_scale, width=6).pack(side="left", padx=(0, 10))
+        ttk.Label(sub_fx, text="Duração (ms):", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(sub_fx, textvariable=self.var_sub_pop_ms, width=6).pack(side="left", padx=(0, 14))
         ttk.Checkbutton(
             sub_fx,
             text="Sombra suave",
@@ -971,6 +977,8 @@ class MiscoshortsApp:
         self.var_sub_stroke_color.set(s.subtitles.stroke_color)
         self.var_sub_uppercase.set(s.subtitles.uppercase)
         self.var_sub_animate.set(s.subtitles.animate)
+        self.var_sub_pop_scale.set(f"{s.subtitles.pop_scale:g}")
+        self.var_sub_pop_ms.set(str(s.subtitles.pop_ms))
         self.var_sub_shadow.set(s.subtitles.shadow)
         self.var_sub_pill.set(s.subtitles.pill)
 
@@ -1027,6 +1035,12 @@ class MiscoshortsApp:
         except ValueError as exc:
             raise ValueError("Os tempos de respiro e fade devem ser números em segundos (>= 0).") from exc
 
+        try:
+            sub_pop_scale = float(self.var_sub_pop_scale.get().strip().replace(",", "."))
+            sub_pop_ms = int(self.var_sub_pop_ms.get().strip())
+        except ValueError as exc:
+            raise ValueError("A escala e a duração (ms) da animação devem ser números.") from exc
+
         style = SubtitleStyle(
             font=self.var_sub_font.get().strip() or None,
             size=sub_size,
@@ -1037,6 +1051,8 @@ class MiscoshortsApp:
             max_words=sub_words,
             uppercase=self.var_sub_uppercase.get(),
             animate=self.var_sub_animate.get(),
+            pop_scale=sub_pop_scale,
+            pop_ms=sub_pop_ms,
             shadow=self.var_sub_shadow.get(),
             pill=self.var_sub_pill.get(),
         )

@@ -395,6 +395,8 @@ python scripts/gui.py
 | `SUBTITLE_STROKE_COLOR` | `black` | Outline color |
 | `SUBTITLE_UPPERCASE` | `true` | Uppercase captions |
 | `SUBTITLE_ANIMATE` | `true` | Pop/scale animation on the active word |
+| `SUBTITLE_POP_SCALE` | `1.12` | Animation strength: size the word starts at (`1` to `1.5`) |
+| `SUBTITLE_POP_MS` | `130` | Animation length in milliseconds (`40` to `600`) |
 | `SUBTITLE_SHADOW` | `true` | Soft drop shadow |
 | `SUBTITLE_PILL` | `false` | Rounded highlight badge behind the active word |
 

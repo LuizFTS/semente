@@ -87,3 +87,27 @@ def test_build_ass_disables_dynamic_rewrap_and_keeps_layout_stable():
     assert len(long_dialogues) == 3
     assert all("\\N" in d for d in long_dialogues)
     assert len({d.count("\\N") for d in long_dialogues}) == 1
+
+
+def test_pop_animation_follows_strength_and_duration():
+    from engine.core.config import SubtitleStyle, subtitles_from_dict
+    from engine.render.ass import build_ass
+
+    caps = build_captions([_seg(0, 2.0, "uma", "palavra")], clip_start=0, clip_end=2.0, max_words=2)
+
+    default, _ = build_ass(caps, (1080, 1920), subtitles_from_dict({}))
+    assert r"\fscx112\fscy112\t(0,59,\fscx106\fscy106)\t(59,130,\fscx100\fscy100)" in default
+
+    strong, _ = build_ass(caps, (1080, 1920), subtitles_from_dict({"pop_scale": 1.4, "pop_ms": 300}))
+    assert r"\fscx140\fscy140\t(0,138,\fscx120\fscy120)\t(138,300,\fscx100\fscy100)" in strong
+
+    off, _ = build_ass(caps, (1080, 1920), SubtitleStyle(animate=False, pop_scale=1.4))
+    assert r"\t(" not in off
+
+    # A word shorter than the animation still settles before the next one.
+    quick = build_captions([_seg(0, 0.4, "uma", "palavra")], clip_start=0, clip_end=0.4, max_words=2)
+    fast, _ = build_ass(quick, (1080, 1920), SubtitleStyle(pop_ms=600))
+    assert ",180," in fast and ",600," not in fast
+
+    wild = subtitles_from_dict({"pop_scale": 9, "pop_ms": 1})
+    assert (wild.pop_scale, wild.pop_ms) == (1.5, 40)
