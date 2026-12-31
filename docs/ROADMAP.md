@@ -164,6 +164,7 @@ Antecipados das fases seguintes: remover pausas, volume normalizado e detector Y
 - [ ] **Título de abertura, logo da igreja e cartão de versículo.**
 - [ ] **Modelos de estilo** salvos por igreja ou canal.
 - [x] **Volume normalizado**, opcional em cada corte.
+- [x] **Tradução e dublagem** por corte: legendas traduzidas e voz do Gemini ou de um servidor local, frase a frase, com revisão antes do render.
 
 ### Fase 4: escolha de trechos melhor
 
@@ -203,7 +204,7 @@ Vale a decisão 3: automatizar sem IA ou com a IA local. Os itens que dependem d
 |---|---|---|
 | 1 | O estúdio é obrigatório? | **Não.** Ele abre com o resultado pronto: está bom, renderiza |
 | 2 | O app será distribuído? | **Sim**, por instalador no GitHub, com atualização automática |
-| 3 | Como automatizar? | Sem IA ou com uma IA local, configurada por um endereço. Sem criar mais recursos que dependam de IA |
+| 3 | Como automatizar? | Sem IA ou com uma IA local, configurada por um endereço. Sem criar mais recursos que dependam de IA. **Exceção:** traduzir e dublar, que não existem sem IA, são opcionais e também funcionam com servidores locais |
 
 ### Em aberto
 

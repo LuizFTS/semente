@@ -64,6 +64,14 @@ A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **se
 - **Quadro exato** gera o quadro atual pelo FFmpeg, e **Prova** renderiza uma versão leve do corte inteiro.
 - **Desfazer e refazer**, com tudo salvo automaticamente.
 
+### Tradução e dublagem
+- **Vídeo em outro idioma:** na aba **Idioma** da edição, cada corte pode sair com legendas traduzidas, com voz dublada ou com os dois. Idiomas de destino: português, espanhol, inglês, francês, italiano e alemão.
+- **Você revisa antes de renderizar:** cada frase aparece com o original ao lado. Mudar um texto refaz só a voz daquela frase, e um texto seu nunca é reescrito.
+- **Voz no tempo da fala:** cada frase dublada começa junto com a original. Se ficar longa, a IA encurta o texto e a voz acelera no máximo 1,3x. Se ainda não couber, o app avisa e aquele corte não é renderizado.
+- **Som original** mudo ou baixo, por trás da dublagem.
+- **Duas opções de voz:** Gemini TTS ou um servidor local compatível com `POST /v1/audio/speech` da OpenAI.
+- **Título, descrição e hashtags** também são traduzidos.
+
 ### Projetos
 - Cada vídeo analisado vira um projeto em `~/.semente/projects/`, com transcrição, cortes e edições. Reabra pela lista **Projetos recentes**.
 - O vídeo de um projeto não expira com o cache: ele fica no computador até você apagar o projeto.
@@ -133,6 +141,7 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 ├── engine/                          # Engine Python
 │   ├── core/
 │   │   ├── config.py                # Settings, SubtitleStyle, VideoGrade e .env
+│   │   ├── languages.py             # Idiomas de tradução
 │   │   ├── user_settings.py         # Configurações alteradas no app
 │   │   ├── projects.py              # Projetos salvos em disco
 │   │   ├── cache.py                 # Cache com validade
@@ -144,13 +153,19 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 │   │   ├── framing.py               # Enquadramento automático e avisos
 │   │   ├── smartcrop.py             # Detecção e suavização
 │   │   ├── waveform.py              # Forma de onda e silêncios
+│   │   ├── tts.py                   # Voz: servidor local e Gemini
+│   │   ├── dub.py                   # Áudio das frases e faixa dublada
 │   │   └── srt.py                   # Leitura de SRT
 │   ├── ai/
 │   │   ├── llm.py                   # Prompt para pregações, Gemini/OpenAI, cache
+│   │   ├── translate.py             # Tradução e encurtamento das frases
 │   │   ├── heuristic.py             # Escolha de trechos sem IA
 │   │   └── clips.py                 # Leitura, validação e ordenação
 │   ├── edit/
 │   │   ├── plan.py                  # Plano de edição
+│   │   ├── sentences.py             # Frases do corte
+│   │   ├── dubbing.py               # Encaixe das vozes no tempo e legendas traduzidas
+│   │   ├── localize.py              # Traduz e dubla o que falta em cada corte
 │   │   └── planner.py               # Proposta → plano (bordas, legendas, enquadramento)
 │   ├── render/
 │   │   ├── ffmpeg_render.py         # Render do plano, quadro exato e prova
@@ -273,6 +288,15 @@ OPENAI_MODEL=nome-do-modelo
 
 A transcrição vai em blocos de 10.000 letras, cerca de 5 mil tokens cada um, um pedido por vez. Se o contexto do modelo for menor que 8 mil tokens, diminua `MAX_TRANSCRIPT_CHARS`. Cancelar a análise fecha a conexão, para o servidor parar de gerar.
 
+### 5. Configurar a voz (opcional)
+
+Para dublar, abra **Configurações → Voz e tradução**, escolha o idioma e quem gera a voz, e clique em **Testar voz**:
+
+- **Gemini:** usa a mesma chave de API da IA. A dublagem consome a sua cota.
+- **Servidor local:** informe o endereço. O servidor precisa aceitar `POST /v1/audio/speech` no formato da OpenAI e devolver WAV. Se ele também responder em `GET /v1/voices`, o app mostra a lista de vozes; senão, digite o nome da voz.
+
+Traduzir precisa de uma IA (Gemini ou local). Com **Sem IA**, o app só dubla frases que já têm texto.
+
 ---
 
 ## Como usar
@@ -295,6 +319,11 @@ Fluxo no app:
 2. Clique em **Transcrever e analisar**.
 3. Em **Edição**, assista à prévia de cada corte. Está bom? Clique em **Renderizar**.
 4. Se algo não ficou bom, corrija ali mesmo e renderize.
+
+Para traduzir um vídeo:
+1. Em **Origem**, escolha o **Idioma do vídeo** (ou **Automático**) antes de analisar. O idioma errado estraga a transcrição.
+2. Em **Edição → Idioma**, marque **Traduzidas**, **Dublado** ou os dois e clique em **Traduzir e dublar**.
+3. Confira as frases, ouça a prévia e renderize. **Usar nos cortes marcados** repete as escolhas nos outros cortes; o que faltar é traduzido e dublado antes do render.
 
 Quando precisar:
 - **Propostas:** lista dos trechos com nota e motivo, para marcar, ajustar ou adicionar cortes. **Renderizar direto** pula a prévia.
@@ -350,6 +379,16 @@ python scripts/gui.py
 | `OPENAI_API_KEY` | `none` | Chave, se exigida pelo servidor |
 | `MIN_CLIP_SCORE` | `8.5` | Nota mínima para um trecho ser sugerido, de 0 a 10 |
 | `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Limite de caracteres por bloco |
+
+### Tradução e voz (só no app)
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `TRANSLATE_LANGUAGE` | `pt-BR` | Idioma de destino: `pt-BR`, `es`, `en`, `fr`, `it` ou `de` |
+| `TTS_BACKEND` | `gemini` | `gemini` ou `server` (servidor local) |
+| `GEMINI_TTS_MODEL` / `GEMINI_TTS_VOICE` | `gemini-3.8-flash-tts` / `Charon` | Modelo e voz do Gemini (usa `GEMINI_API_KEY`) |
+| `TTS_BASE_URL` | `http://127.0.0.1:8085/v1` | Endereço do servidor de voz |
+| `TTS_MODEL` / `TTS_VOICE` | - | Modelo e voz do servidor (vazio = automático) |
+| `TTS_API_KEY` | `none` | Chave, se o servidor pedir |
 
 ### Transcrição, cache e projetos
 | Variável | Padrão | Descrição |
@@ -416,6 +455,8 @@ Um vídeo já renderizado não é sobrescrito: o próximo com o mesmo título re
 - **Erro de FFmpeg / `ass` não encontrado:** instale um build completo do FFmpeg (ex.: Gyan.FFmpeg full build no Windows) com suporte a `libass` e confirme com `ffmpeg -filters`.
 - **Transcrição lenta na CPU:** troque `WHISPER_MODEL` para `small` (ou `tiny`/`base`) e defina `WHISPER_LANGUAGE=pt`.
 - **A IA local não responde:** use **Testar conexão** em **Configurações**. O servidor precisa estar rodando, e o endereço costuma terminar em `/v1`. O teste corrige sozinho um endereço sem `/v1` ou com `/chat/completions` no fim.
+- **A transcrição de um vídeo em inglês saiu sem sentido:** o idioma estava fixo em português. Escolha o **Idioma do vídeo** em **Origem** e analise de novo.
+- **“Não cabe: encurte” em uma frase dublada:** diminua o texto dela na aba **Idioma** ou estenda o fim do corte.
 - **O vídeo não toca na prévia:** formatos que o WebView2 não abre são convertidos para uma cópia leve só do trecho. O render continua usando o original.
 - **Timeout na API do Gemini:** o timeout é de 120s para evitar travamento infinito. Basta clicar em **Transcrever e analisar** novamente: o vídeo e a transcrição já ficam em cache por 2 dias.
 - **Ícone antigo na barra de tarefas (Windows):** feche eventuais executáveis `-dev.exe` antigos e abra `desktop/build/bin/semente.exe` (ou reinicie `wails dev`).
