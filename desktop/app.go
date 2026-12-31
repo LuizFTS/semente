@@ -197,6 +197,8 @@ func contentType(path string) string {
 		return "video/x-msvideo"
 	case ".png":
 		return "image/png"
+	case ".wav":
+		return "audio/wav"
 	case ".ttf", ".otf", ".ttc":
 		return "font/ttf"
 	default:
@@ -401,6 +403,10 @@ func (a *App) Analyze(req map[string]any) error {
 
 func (a *App) Render(req map[string]any) error {
 	return a.startJob("render", req)
+}
+
+func (a *App) Translate(req map[string]any) error {
+	return a.startJob("translate", req)
 }
 
 func (a *App) startJob(cmd string, req map[string]any) error {

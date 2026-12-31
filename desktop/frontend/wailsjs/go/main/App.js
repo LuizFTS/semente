@@ -58,6 +58,10 @@ export function RestartToUpdate() {
   return window['go']['main']['App']['RestartToUpdate']();
 }
 
+export function Translate(arg1) {
+  return window['go']['main']['App']['Translate'](arg1);
+}
+
 export function UpdateTranscript(arg1) {
   return window['go']['main']['App']['UpdateTranscript'](arg1);
 }

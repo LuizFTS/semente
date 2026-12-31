@@ -30,10 +30,14 @@ from engine.core import user_settings
 from engine.core.config import Settings, grade_from_dict, installed, subtitles_from_dict
 from engine.core.projects import ProjectStore, merge_clips, project_id
 from engine.core.timeparse import format_time, parse_time
-from engine.edit.plan import CaptionBlock, CaptionWord, EditPlan, new_id, regroup, remove_pauses
+from engine.edit.dubbing import place
+from engine.edit.localize import Job, complete
+from engine.edit.plan import CaptionBlock, CaptionWord, EditPlan, TimeMap, new_id, regroup, remove_pauses
 from engine.edit.planner import build_blocks, plan_clip, plan_framing, preview_ass
+from engine.edit.sentences import state, sync_sentences
 from engine.interfaces.cli import slugify, unique_path, write_metadata
 from engine.media.download import Source
+from engine.media.dub import dub_track
 from engine.media.probe import VideoInfo
 from engine.render.captions import Word, apply_segment_text_edit, retime_words, words_between
 from engine.render.ffmpeg_render import (
@@ -116,6 +120,17 @@ def app_settings() -> dict[str, Any]:
     return user_settings.overlay(settings_to_dict(Settings.from_env()), user_settings.load())
 
 
+_SAMPLE_TEXT = {
+    "pt-BR": "Esta é a voz dos seus vídeos.",
+    "es": "Esta es la voz de tus vídeos.",
+    "en": "This is the voice of your videos.",
+    "fr": "Voici la voix de vos vidéos.",
+    "it": "Questa è la voce dei tuoi video.",
+    "de": "Das ist die Stimme deiner Videos.",
+}
+_MOVIEPY_TRANSLATION_ERROR = "O motor MoviePy não faz tradução nem dublagem. Use o FFmpeg em Configurações."
+
+
 def _clip_from_payload(d: dict[str, Any]) -> Clip:
     start = parse_time(d["start"]) if isinstance(d["start"], str) else float(d["start"])
     end = parse_time(d["end"]) if isinstance(d["end"], str) else float(d["end"])
@@ -174,6 +189,9 @@ class BridgeServer:
             "plan_ass": (self._quick, self._plan_ass),
             "plan_frame": (self._quick, self._plan_frame),
             "plan_proof": (self._planner, self._plan_proof),
+            "plan_dub": (self._quick, self._plan_dub),
+            "list_voices": (self._quick, self._list_voices),
+            "test_voice": (self._quick, self._test_voice),
             "retime_block": (self._quick, self._retime_block),
             "waveform": (self._quick, self._waveform),
         }
@@ -318,8 +336,28 @@ class BridgeServer:
             self._transcript_cache_file = None
             file = project.get("transcript_file")
             self._transcript_file = Path(file) if file else None
+        self._clean_dub_dir(project)
         self._emit_analyzed("", opened=True)
         return {}
+
+    def _clean_dub_dir(self, project: dict[str, Any]) -> None:
+        """Delete audio files directly inside the project's dub folder that no stored plan references."""
+        dub_dir = self._store.dub_dir(project["id"])
+        if not dub_dir.is_dir():
+            return
+        used = {
+            s.get("audio")
+            for raw in (project.get("plans") or {}).values()
+            for s in ((raw.get("translation") or {}).get("sentences") or [])
+            if isinstance(s, dict) and s.get("audio")
+        }
+        for path in dub_dir.iterdir():
+            if path.is_file() and path.name not in used:
+                try:
+                    path.unlink()
+                except OSError:
+                    # A file still open on Windows must not block opening the project.
+                    pass
 
     def _delete_project(self, req: dict[str, Any]) -> dict[str, Any]:
         pid = str(req.get("project") or "")
@@ -467,6 +505,39 @@ class BridgeServer:
         )
         return {"file": out.name}
 
+    def _dub_folder(self) -> Path | None:
+        with self._state:
+            pid = self._project["id"] if self._project is not None else None
+        return self._store.dub_dir(pid) if pid else None
+
+    def _update_project(self, pid: str, update: Callable[[dict[str, Any]], None]) -> None:
+        """Apply ``update`` to the project captured at job start, never recreating a deleted one."""
+        with self._state:
+            if self._project is not None and self._project["id"] == pid:
+                update(self._project)
+                self._store.save(self._project)
+                return
+            if not self._store.exists(pid):
+                return
+            project, _ = self._store.load(pid)
+            update(project)
+            self._store.save(project)
+
+    def _save_translation(self, pid: str, plan: EditPlan) -> None:
+        """Persist only the translation of an already stored plan so concurrent edit changes survive."""
+        if not plan.clip_id or plan.translation is None:
+            return
+        tr_dict = plan.to_dict()["translation"]
+
+        def _apply(project: dict[str, Any]) -> None:
+            plans = project.setdefault("plans", {})
+            if plan.clip_id in plans:
+                plans[plan.clip_id]["translation"] = tr_dict
+            else:
+                plans[plan.clip_id] = plan.to_dict()
+
+        self._update_project(pid, _apply)
+
     def _plan_proof(self, req: dict[str, Any]) -> dict[str, Any]:
         source, info, _ = self._loaded()
         out = render_plan(
@@ -476,11 +547,89 @@ class BridgeServer:
             settings_from_dict(req.get("settings")),
             info=info,
             proof=True,
+            dub_folder=self._dub_folder(),
             log=lambda *_: None,
             progress=lambda *_: None,
             cancel_event=self._closing,
         )
         return {"file": out.name}
+
+    def _prune_dub_previews(self, keep: Path, limit: int = 4) -> None:
+        """Keep only the few most recent dub preview WAVs without deleting the one being returned."""
+        others = sorted(
+            (p for p in self._preview_dir.glob("dub-*.wav") if p != keep),
+            key=lambda p: p.stat().st_mtime,
+        )
+        for path in others[:-limit]:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _plan_dub(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Derive sentence states and mix a preview dub track without calling AI or TTS."""
+        plan = EditPlan.from_dict(req["plan"])
+        if plan.translation is None:
+            return {"sentences": [], "states": {}, "file": ""}
+        sentences = sync_sentences(plan)
+        dub_folder = self._dub_folder()
+        for s in sentences:
+            if s.audio and (dub_folder is None or not (dub_folder / s.audio).is_file()):
+                s.audio = ""
+                s.duration = 0.0
+                s.words = []
+        tmap = TimeMap(plan.cuts)
+        placements = {p.id: p for p in place(sentences, tmap)}
+        states = {
+            s.id: {
+                "state": state(s),
+                "speed": round(placements[s.id].speed, 4) if s.id in placements else 1.0,
+                "flag": placements[s.id].flag if s.id in placements else "",
+            }
+            for s in sentences
+        }
+        file_name = ""
+        if plan.translation.audio and dub_folder is not None and placements:
+            clean_plan = replace(plan, translation=replace(plan.translation, sentences=sentences))
+            track = dub_track(clean_plan, tmap, dub_folder, self._preview_dir)
+            if track is not None:
+                file_name = track.name
+                os.utime(track)  # a reused track is in use again: the clean-up goes by date
+                self._prune_dub_previews(keep=track)
+        return {
+            "sentences": [asdict(s) for s in sentences],
+            "states": states,
+            "file": file_name,
+        }
+
+    def _list_voices(self, req: dict[str, Any]) -> dict[str, Any]:
+        from engine.media.tts import list_voices
+
+        settings = settings_from_dict(req.get("settings"))
+        language = str(req.get("language") or settings.target_language)
+        engine = str(req.get("engine") or "")
+        return {"voices": list_voices(settings, language, engine)}
+
+    def _test_voice(self, req: dict[str, Any]) -> dict[str, Any]:
+        from engine.media.tts import default_voice, make_speaker
+
+        settings = settings_from_dict(req.get("settings"))
+        language = str(req.get("language") or settings.target_language)
+        engine = str(req.get("engine") or "")
+        voice = str(req.get("voice") or "").strip()
+        try:
+            if not voice:
+                voice = default_voice(settings, language, engine)
+            speaker = make_speaker(settings, engine)
+            text = _SAMPLE_TEXT.get(language, _SAMPLE_TEXT["pt-BR"])
+            audio = speaker.speak(text, voice, language)
+            if not audio:
+                return {"ok": False, "message": "O motor de voz devolveu um áudio vazio.", "file": ""}
+            out = self._preview_file(".wav")
+            out.write_bytes(audio)
+            return {"ok": True, "message": "Voz testada com sucesso.", "file": out.name}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc) or "Não foi possível testar a voz.", "file": ""}
 
     def _retime_block(self, req: dict[str, Any]) -> dict[str, Any]:
         """New text for a caption block; words that didn't change keep their exact timing."""
@@ -748,6 +897,52 @@ class BridgeServer:
         self.log(f"Transcrição atualizada ({updated} trecho(s) ajustado(s)).")
         self.emit({"type": "transcript_updated", "id": req_id, "data": {"count": updated, "plans": plans}})
 
+    def _complete_translations(
+        self, req_id: str, jobs: list[Job], settings: Settings, pid: str, spoken: str
+    ) -> None:
+        """Fill in what the clips are missing, saving and reporting every step."""
+
+        def save_job(job: Job) -> None:
+            self._save_translation(pid, job.plan)
+            data = {"clip_id": job.plan.clip_id, "translation": job.plan.to_dict()["translation"]}
+            self.emit({"type": "translated", "id": req_id, "data": data})
+
+        complete(
+            jobs,
+            settings,
+            self._store.dub_dir(pid),
+            spoken=spoken,
+            log=self.log,
+            progress=lambda pct, detail: self.progress("translate", pct, detail),
+            cancel_event=self._cancel_event,
+            save=save_job,
+        )
+
+    def _handle_translate(self, req_id: str, req: dict[str, Any]) -> None:
+        """Translate and dub selected clips, emitting ``translated`` on each saved step."""
+        self._loaded()
+        items = req.get("items") or []
+        if not items:
+            raise ValueError("Selecione pelo menos um trecho para traduzir.")
+        settings = settings_from_dict(req.get("settings"))
+        with self._state:
+            pid = self._project["id"]
+            spoken = str(self._transcript.get("language") or "")
+
+        jobs: list[Job] = []
+        for item in items:
+            raw = item["clip"]
+            clip = _clip_from_payload(raw)
+            plan = EditPlan.from_dict(item["plan"])
+            if not plan.clip_id:
+                plan.clip_id = str(raw.get("id") or "")
+            jobs.append(Job(plan=plan, title=clip.title, description=clip.description, hashtags=list(clip.hashtags)))
+
+        self._complete_translations(req_id, jobs, settings, pid, spoken)
+        for job in jobs:
+            if job.error:  # everything done so far is saved; the editor shows which sentence to fix
+                self.emit({"type": "notice", "level": "warn", "message": f"{job.title}: {job.error}"})
+
     def _handle_render(self, req_id: str, req: dict[str, Any]) -> None:
         """Render clips. Each item is ``{"clip": {...}, "plan": {...} | null}``; no plan = automatic."""
         source, info, segments = self._loaded()
@@ -757,16 +952,65 @@ class BridgeServer:
         settings = settings_from_dict(req.get("settings"))
         folder = Path(str(req.get("output_dir") or "output"))
         rendered: list[dict[str, str]] = []
+        failures: list[tuple[str, str]] = []
         total = len(items)
         legacy = settings.render_engine == "moviepy"
+        with self._state:
+            pid = self._project["id"]
+            spoken = str(self._transcript.get("language") or "")
+
         if legacy:
+            for item in items:
+                raw_plan = item.get("plan")
+                if not raw_plan:
+                    continue
+                tr = EditPlan.from_dict(raw_plan).translation
+                if tr is not None and tr.active:
+                    raise RuntimeError(_MOVIEPY_TRANSLATION_ERROR)
             self.log("O motor MoviePy não aplica os ajustes da aba Edição.", level="warn")
 
-        for i, item in enumerate(items, 1):
+        prepared: list[tuple[Clip, str, EditPlan | None, Job | None]] = []
+        if legacy:
+            for item in items:
+                raw = item["clip"]
+                prepared.append((_clip_from_payload(raw), str(raw.get("id") or ""), None, None))
+        else:
+            jobs_to_complete: list[Job] = []
+            for i, item in enumerate(items, 1):
+                self._check_cancel()
+                raw = item["clip"]
+                clip = _clip_from_payload(raw)
+                clip_id = str(raw.get("id") or "")
+
+                def report_plan(pct: float, detail: str, idx: int = i) -> None:
+                    self.progress("render", pct, f"[{idx}/{total}] {detail}")
+
+                if item.get("plan"):
+                    plan = EditPlan.from_dict(item["plan"])
+                else:
+                    plan = self._make_plan(raw, settings, progress=report_plan, cancel_event=self._cancel_event)
+                if not plan.clip_id:
+                    plan.clip_id = clip_id
+                job = Job(plan=plan, title=clip.title, description=clip.description, hashtags=list(clip.hashtags))
+                prepared.append((clip, clip_id, plan, job))
+                if plan.translation is not None and plan.translation.active:
+                    jobs_to_complete.append(job)
+
+            if jobs_to_complete:
+                self._complete_translations(req_id, jobs_to_complete, settings, pid, spoken)
+
+        for i, (clip, clip_id, plan, job) in enumerate(prepared, 1):
             self._check_cancel()
-            raw = item["clip"]
-            clip = _clip_from_payload(raw)
-            clip_id = str(raw.get("id") or "")
+            if job is not None and job.error:
+                failures.append((clip.title, job.error))
+                self.log(f"Falha ao renderizar '{clip.title}': {job.error}", level="error")
+                continue
+
+            if plan is not None and plan.translation is not None and plan.translation.active:
+                if plan.translation.title.strip():
+                    clip.title = plan.translation.title.strip()
+                    clip.description = plan.translation.description
+                    clip.hashtags = list(plan.translation.hashtags)
 
             def report(pct: float, detail: str, idx: int = i) -> None:
                 self.progress("render", pct, f"[{idx}/{total}] {detail}")
@@ -774,49 +1018,59 @@ class BridgeServer:
             self.status(f"Renderizando corte {i}/{total}...")
             report(0.0, clip.title)
             path = unique_path(folder, slugify(clip.title))
-            if legacy:
-                from moviepy import VideoFileClip
+            try:
+                if legacy:
+                    from moviepy import VideoFileClip
 
-                from engine.render.moviepy_render import render_clip
+                    from engine.render.moviepy_render import render_clip
 
-                video = VideoFileClip(str(source.path))
-                try:
-                    render_clip(video, clip, segments, path, settings, log=self.log, logger=None)
-                finally:
-                    video.close()
-            else:
-                if item.get("plan"):
-                    plan = EditPlan.from_dict(item["plan"])
+                    video = VideoFileClip(str(source.path))
+                    try:
+                        render_clip(video, clip, segments, path, settings, log=self.log, logger=None)
+                    finally:
+                        video.close()
                 else:
-                    plan = self._make_plan(raw, settings, progress=report, cancel_event=self._cancel_event)
-                words = (plan.style or settings.subtitles).max_words
-                if words != plan.captions_max_words:
-                    regroup(plan, words)
-                clip.start, clip.end = plan.start, plan.end
-                render_plan(
-                    source.path,
-                    plan,
-                    path,
-                    settings,
-                    info=info,
-                    log=self.log,
-                    progress=report,
-                    cancel_event=self._cancel_event,
-                )
-            write_metadata(path.with_suffix(".json"), clip, source)
+                    assert plan is not None
+                    words = (plan.style or settings.subtitles).max_words
+                    if words != plan.captions_max_words:
+                        regroup(plan, words)
+                    clip.start, clip.end = plan.start, plan.end
+                    render_plan(
+                        source.path,
+                        plan,
+                        path,
+                        settings,
+                        info=info,
+                        dub_folder=self._store.dub_dir(pid),
+                        log=self.log,
+                        progress=report,
+                        cancel_event=self._cancel_event,
+                    )
+                write_metadata(path.with_suffix(".json"), clip, source)
+            except Exception as exc:
+                self._check_cancel()
+                failures.append((clip.title, str(exc)))
+                self.log(f"Falha ao renderizar '{clip.title}': {exc}", level="error")
+                continue
+
             rendered.append({"id": clip_id, "path": str(path)})
             self.log(f"Vídeo pronto: {path}")
             self.emit({"type": "clip_rendered", "id": req_id, "data": rendered[-1]})
-            with self._state:
-                if self._project is not None:
-                    for c in self._project["clips"]:
-                        if c.get("id") == clip_id:
-                            c["rendered"] = str(path)
-                    self._store.save(self._project)
 
+            def _mark_rendered(project: dict[str, Any], cid: str = clip_id, out_path: str = str(path)) -> None:
+                for c in project["clips"]:
+                    if c.get("id") == cid:
+                        c["rendered"] = out_path
+
+            self._update_project(pid, _mark_rendered)
+
+        if rendered:
+            self.emit({"type": "rendered", "id": req_id, "data": {"paths": [r["path"] for r in rendered]}})
+        if failures:
+            details = "\n".join(f"- {title}: {reason}" for title, reason in failures)
+            raise RuntimeError(f"Alguns cortes não puderam ser renderizados:\n{details}")
         self.progress("render", 100.0, f"{len(rendered)} vídeo(s) salvo(s)")
         self.status("Renderização concluída!")
-        self.emit({"type": "rendered", "id": req_id, "data": {"paths": [r["path"] for r in rendered]}})
 
     def handle_command(self, line: str) -> bool:
         """Process one JSON command line. Returns False when the loop should exit."""
@@ -849,6 +1103,8 @@ class BridgeServer:
                 self._handle_update_transcript(req_id, req)
             except Exception as exc:
                 self.emit({"type": "error", "id": req_id, "message": str(exc)})
+        elif cmd == "translate":
+            self._run_job(req_id, cmd, lambda: self._handle_translate(req_id, req))
         elif cmd == "render":
             self._run_job(req_id, cmd, lambda: self._handle_render(req_id, req))
         elif cmd == "cancel":
