@@ -22,6 +22,7 @@ import {
   removeRange,
   resizeBlock,
   restoreGap,
+  sentenceStatus,
   snap,
   splitBlock,
   toOutput,
@@ -368,4 +369,79 @@ test('copyTranslation copies choices without sentences and respects language mat
     description: '',
     hashtags: [],
   });
+});
+
+test('sentenceStatus follows first-match priority and audio flag rules', () => {
+  const ready = { state: 'ready' as const, speed: 1, flag: '' };
+  const outdated = { state: 'outdated' as const, speed: 1.2, flag: 'overflow' };
+  const pending = { state: 'pending' as const, speed: 1, flag: '' };
+
+  // Outdated + hand-edited wins over everything else
+  assert.deepEqual(
+    sentenceStatus(sentence({ edited: true, text: 'Editada', audio: '' }), outdated, true),
+    { label: 'o original mudou', problem: true, retranslate: true }
+  );
+  // Outdated without hand-edit does not show "o original mudou"
+  assert.deepEqual(
+    sentenceStatus(sentence({ edited: false, text: 'Auto', audio: 'a.wav' }), outdated, false),
+    { label: 'ok', problem: false }
+  );
+
+  // Missing text or pending state -> aguardando
+  assert.deepEqual(
+    sentenceStatus(sentence({ text: '   ', audio: 'a.wav' }), ready, false),
+    { label: 'aguardando', problem: false }
+  );
+  assert.deepEqual(
+    sentenceStatus(sentence({ text: 'Texto', audio: 'a.wav' }), pending, false),
+    { label: 'aguardando', problem: false }
+  );
+  assert.deepEqual(
+    sentenceStatus(sentence({ text: 'Texto', audio: 'a.wav' }), undefined, false),
+    { label: 'aguardando', problem: false }
+  );
+
+  // Audio on without audio file -> aguardando
+  assert.deepEqual(
+    sentenceStatus(sentence({ audio: '' }), ready, true),
+    { label: 'aguardando', problem: false }
+  );
+  assert.deepEqual(
+    sentenceStatus(sentence({ audio: '' }), ready, false),
+    { label: 'ok', problem: false }
+  );
+
+  // Overflow flag -> problem
+  assert.deepEqual(
+    sentenceStatus(sentence(), { state: 'ready', speed: 1.3, flag: 'overflow' }, true),
+    { label: 'não cabe: encurte', problem: true }
+  );
+  // Late flag wins over speed
+  assert.deepEqual(
+    sentenceStatus(sentence(), { state: 'ready', speed: 1.2, flag: 'late' }, true),
+    { label: 'atrasa a próxima', problem: false }
+  );
+  // Speed > 1.005 uses comma and two decimals
+  assert.deepEqual(
+    sentenceStatus(sentence(), { state: 'ready', speed: 1.12, flag: 'fast' }, true),
+    { label: 'acelerada 1,12x', problem: false }
+  );
+  assert.deepEqual(
+    sentenceStatus(sentence(), { state: 'ready', speed: 1.005, flag: '' }, true),
+    { label: 'ok', problem: false }
+  );
+  assert.deepEqual(
+    sentenceStatus(sentence(), { state: 'ready', speed: 1.006, flag: '' }, true),
+    { label: 'acelerada 1,01x', problem: false }
+  );
+
+  // Speed and flags ignored when audio is off
+  assert.deepEqual(
+    sentenceStatus(sentence(), { state: 'ready', speed: 1.3, flag: 'overflow' }, false),
+    { label: 'ok', problem: false }
+  );
+  assert.deepEqual(
+    sentenceStatus(sentence(), { state: 'ready', speed: 1.2, flag: 'late' }, false),
+    { label: 'ok', problem: false }
+  );
 });

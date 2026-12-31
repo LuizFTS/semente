@@ -402,3 +402,39 @@ export function copyTranslation(source: Translation, target: Translation | null 
 export function dubDrift(playedFrom: number, startedAt: number, now: number, expected: number): number {
   return Math.abs(expected - (playedFrom + (now - startedAt)));
 }
+
+export interface SentenceStatus {
+  label: string;
+  problem: boolean;
+  retranslate?: boolean;
+}
+
+/** Status text for one translated sentence, first match wins. Speed and flags apply only when dubbing is on. */
+export function sentenceStatus(
+  sentence: Pick<Sentence, 'text' | 'edited' | 'audio'>,
+  info: { state: 'pending' | 'outdated' | 'ready'; speed: number; flag: string } | undefined,
+  audioOn: boolean
+): SentenceStatus {
+  const st = info?.state ?? 'pending';
+  if (st === 'outdated' && sentence.edited) {
+    return { label: 'o original mudou', problem: true, retranslate: true };
+  }
+  if (!sentence.text.trim() || st === 'pending') {
+    return { label: 'aguardando', problem: false };
+  }
+  if (audioOn && !sentence.audio) {
+    return { label: 'aguardando', problem: false };
+  }
+  if (audioOn && info) {
+    if (info.flag === 'overflow') {
+      return { label: 'não cabe: encurte', problem: true };
+    }
+    if (info.flag === 'late') {
+      return { label: 'atrasa a próxima', problem: false };
+    }
+    if (info.speed > 1.005) {
+      return { label: `acelerada ${info.speed.toFixed(2).replace('.', ',')}x`, problem: false };
+    }
+  }
+  return { label: 'ok', problem: false };
+}

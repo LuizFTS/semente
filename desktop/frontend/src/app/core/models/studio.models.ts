@@ -194,6 +194,15 @@ export function defaultSettings(): Settings {
   };
 }
 
+export const TARGET_LANGUAGES: { code: string; label: string }[] = [
+  { code: 'pt-BR', label: 'Português (BR)' },
+  { code: 'es', label: 'Espanhol' },
+  { code: 'en', label: 'Inglês' },
+  { code: 'fr', label: 'Francês' },
+  { code: 'it', label: 'Italiano' },
+  { code: 'de', label: 'Alemão' },
+];
+
 export const CRITERIA: { key: string; label: string; help: string }[] = [
   { key: 'hook', label: 'Gancho', help: 'O começo prende a atenção' },
   { key: 'complete', label: 'Sentido completo', help: 'Tem começo, meio e fim sem depender do resto' },

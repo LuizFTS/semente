@@ -24,6 +24,8 @@ const asset = (file: string): string => new URL(`jassub/${file}`, document.baseU
 const PROXY_MARGIN = 10;
 /** Maximum drift in seconds before the dub is restarted at the preview's position. */
 const DUB_DRIFT_LIMIT = 0.08;
+/** At a removed part the picture may take a moment to continue; the dub plays on for this long. */
+const DUB_GRACE_SECONDS = 0.25;
 /** Short fade-in on dub start to avoid clicks. */
 const DUB_RAMP_SECONDS = 0.01;
 
@@ -143,6 +145,7 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
   private dubSource: AudioBufferSourceNode | null = null;
   private dubPlayedFrom = 0;
   private dubStartedAt = 0;
+  private dubInStep = 0;
   private dubPastEnd = false;
   private dubRequest = 0;
   private destroyed = false;
@@ -449,19 +452,15 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
   private syncDub(out: number, video: HTMLVideoElement): void {
     const audio = this.audio;
     const buffer = this.dubBuffer;
-    const active =
-      !!audio &&
-      !!buffer &&
-      this.editor.playing() &&
-      !video.seeking &&
-      !video.paused &&
-      this.pendingSeek === null &&
-      audio.context.state === 'running';
-    if (!active) {
+    const audible = !!audio && !!buffer && this.editor.playing() && audio.context.state === 'running';
+    const moving = !video.seeking && !video.paused && this.pendingSeek === null;
+    if (audible && !moving && this.dubSource && audio.context.currentTime - this.dubInStep < DUB_GRACE_SECONDS) return;
+    if (!audible || !moving) {
       this.dubPastEnd = false;
       this.stopDub();
       return;
     }
+    this.dubInStep = audio.context.currentTime;
     if (out >= buffer.duration) {
       this.dubPastEnd = true;
       this.stopDub();

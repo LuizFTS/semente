@@ -16,6 +16,7 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
         [max]="max"
         [step]="step"
         [value]="value"
+        [attr.aria-valuetext]="text"
         (input)="onInput($event)" />
     </div>
   `,
@@ -28,10 +29,11 @@ export class SliderComponent {
   @Input() step = 1;
   @Input() suffix = '';
   @Input() decimals = 2;
+  @Input() text: string | null = null;
   @Output() valueChange = new EventEmitter<number>();
 
   get displayValue(): string {
-    return `${Number(this.value || 0).toFixed(this.decimals)}${this.suffix}`;
+    return this.text ?? `${Number(this.value || 0).toFixed(this.decimals)}${this.suffix}`;
   }
 
   onInput(event: Event): void {

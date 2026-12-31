@@ -941,7 +941,8 @@ class BridgeServer:
         self._complete_translations(req_id, jobs, settings, pid, spoken)
         for job in jobs:
             if job.error:  # everything done so far is saved; the editor shows which sentence to fix
-                self.emit({"type": "notice", "level": "warn", "message": f"{job.title}: {job.error}"})
+                self.emit({"type": "notice", "level": "warn", "message": f"“{job.title}”: {job.error}"})
+        self.status("Tradução concluída")
 
     def _handle_render(self, req_id: str, req: dict[str, Any]) -> None:
         """Render clips. Each item is ``{"clip": {...}, "plan": {...} | null}``; no plan = automatic."""
