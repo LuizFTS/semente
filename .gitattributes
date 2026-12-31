@@ -1,0 +1,2 @@
+# Wails rewrites these files with LF every time it runs
+desktop/frontend/wailsjs/** text eol=lf
