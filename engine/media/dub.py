@@ -18,10 +18,10 @@ from engine.core.config import Settings
 from engine.edit.dubbing import place
 from engine.edit.plan import CaptionWord, EditPlan, Sentence, TimeMap
 from engine.edit.sentences import sync_sentences
+from engine.media.probe import MAX_INLINE_GRAPH
 from engine.media.transcribe import transcribe
 from engine.media.tts import Speaker
 from engine.render.captions import Word, approximate_words, retime_words, segment_words
-from engine.render.ffmpeg_render import MAX_INLINE_GRAPH
 
 SAMPLE_RATE = 48000
 TRIM_DB = -50

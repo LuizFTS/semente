@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 from engine.edit.plan import EditPlan, Sentence, TimeMap
-from engine.edit.sentences import sync_sentences
+from engine.edit.sentences import state, sync_sentences
 from engine.render.captions import Caption, Word, approximate_words, group_words
 
 GAP = 0.05
@@ -90,6 +91,31 @@ def place(sentences: list[Sentence], tmap: TimeMap) -> list[Placement]:
         placements.append(Placement(s.id, start, speed, length, flag))
         prev_end = end
     return placements
+
+
+def check_ready(plan: EditPlan, tmap: TimeMap, folder: Path | None) -> None:
+    """Refuse to render a translated clip whose text, audio, or timing is incomplete."""
+    if not plan.translation or not plan.translation.active:
+        return
+    sentences = sync_sentences(plan)
+    if not sentences:
+        if plan.translation.audio:
+            raise RuntimeError("Este corte não tem fala para dublar.")
+        return
+    for s in sentences:
+        st = state(s)
+        if st == "pending" or (st == "outdated" and not s.edited):
+            raise RuntimeError("A tradução deste corte está incompleta. Use “Traduzir” na aba Idioma.")
+    if not plan.translation.audio:
+        return
+    for s in sentences:
+        if folder is None or not s.audio or s.duration <= 0 or not (folder / s.audio).is_file():
+            raise RuntimeError("A dublagem deste corte está incompleta. Use “Traduzir e dublar” na aba Idioma.")
+    by_id = {s.id: s for s in sentences}
+    for p in place(sentences, tmap):
+        if p.flag == "overflow":
+            s = by_id[p.id]
+            raise RuntimeError(f"A frase “{s.text[:40]}…” não cabe no corte. Encurte o texto ou estenda o fim do corte.")
 
 
 def needs_shortening(s: Sentence, seconds: float) -> bool:
