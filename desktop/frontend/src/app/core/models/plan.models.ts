@@ -36,6 +36,36 @@ export interface CaptionBlock {
   hidden: boolean;
 }
 
+export interface Sentence {
+  id: string;
+  start: number;
+  end: number;
+  source: string;
+  text: string;
+  translated_from: string;
+  edited: boolean;
+  shortened: number;
+  audio: string;
+  /** Natural length in seconds. */
+  duration: number;
+  /** Relative to the start of the audio. */
+  words: CaptionWord[];
+}
+
+export interface Translation {
+  language: string;
+  captions: boolean;
+  audio: boolean;
+  engine: string;
+  voice: string;
+  /** null = muted. */
+  original_db: number | null;
+  sentences: Sentence[];
+  title: string;
+  description: string;
+  hashtags: string[];
+}
+
 export interface PlanWarning {
   type: string;
   start: number;
@@ -61,6 +91,7 @@ export interface EditPlan {
   auto_start: number;
   auto_end: number;
   edited: boolean;
+  translation?: Translation | null;
 }
 
 export interface VideoInfo {

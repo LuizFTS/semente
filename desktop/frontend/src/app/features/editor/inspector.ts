@@ -1,6 +1,6 @@
-import { Component, ElementRef, computed, effect, signal } from '@angular/core';
+import { Component, ElementRef, computed, effect, signal, untracked } from '@angular/core';
 import { CaptionBlock } from '../../core/models/plan.models';
-import { newId } from '../../core/models/studio.models';
+import { TARGET_LANGUAGES, newId } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { formatClock } from '../../core/utils/time';
 import { CaptionStyleControlsComponent } from '../../shared/components/caption-style-controls';
@@ -9,14 +9,15 @@ import { IconComponent } from '../../shared/components/icon';
 import { SliderComponent } from '../../shared/components/slider';
 import { ToggleComponent } from '../../shared/components/toggle';
 import { EditorService } from './editor.service';
+import { LanguagePanelComponent } from './language-panel';
 import { MAX_ZOOM, blockEnd, blockStart, blockText, blocksInClip, mergeWithNext, openWarnings, splitBlock, toOutput } from './plan-ops';
 
-type Section = 'captions' | 'framing' | 'look' | 'post';
+type Section = 'captions' | 'framing' | 'look' | 'language' | 'post';
 
 @Component({
   selector: 'app-inspector',
   standalone: true,
-  imports: [IconComponent, ToggleComponent, SliderComponent, CaptionStyleControlsComponent, GradeControlsComponent],
+  imports: [IconComponent, ToggleComponent, SliderComponent, CaptionStyleControlsComponent, GradeControlsComponent, LanguagePanelComponent],
   template: `
     <div class="insp-tabs" role="tablist">
       @for (s of sections; track s.id) {
@@ -34,37 +35,49 @@ type Section = 'captions' | 'framing' | 'look' | 'post';
               label="Mostrar legendas"
               [checked]="plan.captions_on"
               (checkedChange)="editor.change({ captions_on: $event })" />
-            @if (blocks().length === 0) {
-              <p class="field-hint">Nenhuma fala transcrita neste corte.</p>
-            }
-            <div class="cap-list" [class.off]="!plan.captions_on">
-              @for (b of blocks(); track b.id) {
-                <div class="cap-row" [id]="'cap-' + b.id" [class.active]="b.id === current()" [class.hidden-block]="b.hidden">
-                  <button class="cap-time tabular" title="Ir para esta legenda" (click)="editor.selectBlock(b)">
-                    {{ outputClock(b) }}
-                  </button>
-                  <input
-                    type="text"
-                    class="selectable"
-                    [value]="text(b)"
-                    (focus)="editor.selectBlock(b)"
-                    (keydown.enter)="$any($event.target).blur()"
-                    (change)="editor.setBlockText(b, $any($event.target).value)" />
-                  @if (editor.selectedBlock() === b.id) {
-                    <div class="cap-actions">
-                      <button class="btn btn-sm" [disabled]="b.words.length < 2" (click)="split(b)">Dividir</button>
-                      <button class="btn btn-sm" [disabled]="$last" (click)="merge(b)">Juntar com a próxima</button>
-                      <button class="btn btn-sm" (click)="toggleHidden(b)">{{ b.hidden ? 'Mostrar' : 'Ocultar' }}</button>
-                    </div>
-                  }
+            @if (plan.translation?.captions) {
+              <div class="insp-warning">
+                <app-icon name="alert" [size]="14" />
+                <div>
+                  <div>Este corte usa legendas traduzidas. Edite o texto na aba Idioma.</div>
+                  <div class="action-buttons">
+                    <button class="btn btn-sm" (click)="section.set('language')">Ir para Idioma</button>
+                  </div>
                 </div>
+              </div>
+            } @else {
+              @if (blocks().length === 0) {
+                <p class="field-hint">Nenhuma fala transcrita neste corte.</p>
               }
-            </div>
-            @if (plan.captions_edited) {
-              <button class="btn btn-sm wide" (click)="editor.redoCaptions()">
-                <app-icon name="refresh" [size]="12" />
-                Desfazer minhas mudanças e refazer da transcrição
-              </button>
+              <div class="cap-list" [class.off]="!plan.captions_on">
+                @for (b of blocks(); track b.id) {
+                  <div class="cap-row" [id]="'cap-' + b.id" [class.active]="b.id === current()" [class.hidden-block]="b.hidden">
+                    <button class="cap-time tabular" title="Ir para esta legenda" (click)="editor.selectBlock(b)">
+                      {{ outputClock(b) }}
+                    </button>
+                    <input
+                      type="text"
+                      class="selectable"
+                      [value]="text(b)"
+                      (focus)="editor.selectBlock(b)"
+                      (keydown.enter)="$any($event.target).blur()"
+                      (change)="editor.setBlockText(b, $any($event.target).value)" />
+                    @if (editor.selectedBlock() === b.id) {
+                      <div class="cap-actions">
+                        <button class="btn btn-sm" [disabled]="b.words.length < 2" (click)="split(b)">Dividir</button>
+                        <button class="btn btn-sm" [disabled]="$last" (click)="merge(b)">Juntar com a próxima</button>
+                        <button class="btn btn-sm" (click)="toggleHidden(b)">{{ b.hidden ? 'Mostrar' : 'Ocultar' }}</button>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+              @if (plan.captions_edited) {
+                <button class="btn btn-sm wide" (click)="editor.redoCaptions()">
+                  <app-icon name="refresh" [size]="12" />
+                  Desfazer minhas mudanças e refazer da transcrição
+                </button>
+              }
             }
           }
 
@@ -156,26 +169,66 @@ type Section = 'captions' | 'framing' | 'look' | 'post';
               (checkedChange)="editor.change({ normalize_audio: $event })" />
           }
 
+          @case ('language') {
+            <app-language-panel />
+          }
+
           @case ('post') {
             @if (editor.clip(); as clip) {
-              <div class="field">
-                <label class="field-label">Título</label>
-                <input type="text" [value]="clip.title" (change)="editClip({ title: value($event) })" />
-                <span class="field-hint">Também dá nome ao arquivo do vídeo.</span>
-              </div>
-              <div class="field">
-                <label class="field-label">Descrição</label>
-                <textarea rows="4" [value]="clip.description" (change)="editClip({ description: value($event) })"></textarea>
-              </div>
-              <div class="field">
-                <label class="field-label">Hashtags</label>
-                <input
-                  type="text"
-                  class="mono"
-                  placeholder="#pregacao #palavradedeus #shorts"
-                  [value]="clip.hashtags.join(' ')"
-                  (change)="editClip({ hashtags: tags(value($event)) })" />
-              </div>
+              @if (activeTranslation(); as tr) {
+                <p class="field-hint" style="margin-bottom: 10px">
+                  Textos traduzidos para {{ languageLabel(tr.language) }}. O original volta quando a tradução é desligada.
+                </p>
+                <div class="field">
+                  <label class="field-label">Título</label>
+                  <input
+                    type="text"
+                    [placeholder]="clip.title"
+                    [value]="tr.title"
+                    (change)="editor.setTranslation({ title: value($event) }, 'post-title')" />
+                  <span class="field-hint">
+                    @if (!tr.title.trim()) {
+                      Será preenchido ao traduzir.
+                    }
+                    Também dá nome ao arquivo do vídeo.
+                  </span>
+                </div>
+                <div class="field">
+                  <label class="field-label">Descrição</label>
+                  <textarea
+                    rows="4"
+                    [value]="tr.description"
+                    (change)="editor.setTranslation({ description: value($event) }, 'post-description')"></textarea>
+                </div>
+                <div class="field">
+                  <label class="field-label">Hashtags</label>
+                  <input
+                    type="text"
+                    class="mono"
+                    placeholder="#pregacao #palavradedeus #shorts"
+                    [value]="tr.hashtags.join(' ')"
+                    (change)="editor.setTranslation({ hashtags: tags(value($event)) }, 'post-hashtags')" />
+                </div>
+              } @else {
+                <div class="field">
+                  <label class="field-label">Título</label>
+                  <input type="text" [value]="clip.title" (change)="editClip({ title: value($event) })" />
+                  <span class="field-hint">Também dá nome ao arquivo do vídeo.</span>
+                </div>
+                <div class="field">
+                  <label class="field-label">Descrição</label>
+                  <textarea rows="4" [value]="clip.description" (change)="editClip({ description: value($event) })"></textarea>
+                </div>
+                <div class="field">
+                  <label class="field-label">Hashtags</label>
+                  <input
+                    type="text"
+                    class="mono"
+                    placeholder="#pregacao #palavradedeus #shorts"
+                    [value]="clip.hashtags.join(' ')"
+                    (change)="editClip({ hashtags: tags(value($event)) })" />
+                </div>
+              }
               @if (clip.reason) {
                 <div class="field">
                   <label class="field-label">Por que este trecho</label>
@@ -195,6 +248,7 @@ export class InspectorComponent {
     { id: 'captions', label: 'Legendas' },
     { id: 'framing', label: 'Quadro' },
     { id: 'look', label: 'Visual' },
+    { id: 'language', label: 'Idioma' },
     { id: 'post', label: 'Publicação' },
   ];
   readonly section = signal<Section>('captions');
@@ -214,6 +268,10 @@ export class InspectorComponent {
   });
   readonly manualKeys = computed(() => (this.editor.plan()?.framing.keyframes ?? []).filter((k) => k.origin === 'manual'));
   readonly own = computed(() => !!this.editor.plan()?.style);
+  readonly activeTranslation = computed(() => {
+    const t = this.editor.plan()?.translation;
+    return t && (t.captions || t.audio) ? t : null;
+  });
 
   constructor(
     public bridge: BridgeService,
@@ -225,8 +283,15 @@ export class InspectorComponent {
       if (id) host.nativeElement.querySelector(`#cap-${id}`)?.scrollIntoView({ block: 'nearest' });
     });
     effect(() => {
-      if (this.editor.selectedBlock()) this.section.set('captions');
+      if (this.editor.selectedBlock()) {
+        const translated = untracked(() => !!this.editor.plan()?.translation?.captions);
+        this.section.set(translated ? 'language' : 'captions');
+      }
     });
+  }
+
+  languageLabel(code: string): string {
+    return TARGET_LANGUAGES.find((l) => l.code === code)?.label ?? code;
   }
 
   outputClock(b: CaptionBlock): string {

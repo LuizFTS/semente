@@ -30,4 +30,6 @@ export function Render(arg1:Record<string, any>):Promise<void>;
 
 export function RestartToUpdate():Promise<void>;
 
+export function Translate(arg1:Record<string, any>):Promise<void>;
+
 export function UpdateTranscript(arg1:Array<main.TranscriptEdit>):Promise<void>;

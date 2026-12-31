@@ -66,6 +66,14 @@ The interface is in Brazilian Portuguese, so this guide keeps the names shown on
 - **Quadro exato** (exact frame) renders the current frame with FFmpeg, and **Prova** (proof) renders a light version of the whole clip.
 - **Undo and redo**, with everything saved automatically.
 
+### Translation and Dubbing
+- **Videos in another language:** in the **Idioma** (language) tab of the editor, each clip can have translated captions, a dubbed voice, or both. Target languages: Portuguese, Spanish, English, French, Italian, and German.
+- **Review before rendering:** every sentence is shown next to its original. Changing a text redoes only that sentence's voice, and text you wrote is never rewritten.
+- **Voice in step with the speech:** each dubbed sentence starts with the original one. If it is too long, the AI shortens the text and the voice speeds up to 1.3x at most. If it still doesn't fit, the app says so and that clip is not rendered.
+- **Original sound** muted or kept low behind the dub.
+- **Two voice engines:** Gemini TTS or a local server compatible with OpenAI's `POST /v1/audio/speech`.
+- **Title, description, and hashtags** are translated too.
+
 ### Projects
 - Every analyzed video becomes a project in `~/.semente/projects/`, with its transcript, clips, and edits. Reopen it from **Projetos recentes** (recent projects).
 - A project's video does not expire with the cache: it stays on the computer until you delete the project.
@@ -135,6 +143,7 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 ├── engine/                          # Python engine
 │   ├── core/
 │   │   ├── config.py                # Settings, SubtitleStyle, VideoGrade, .env
+│   │   ├── languages.py             # Translation languages
 │   │   ├── user_settings.py         # Settings changed in the app
 │   │   ├── projects.py              # Projects saved on disk
 │   │   ├── cache.py                 # Cache with expiry
@@ -146,13 +155,19 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 │   │   ├── framing.py               # Automatic framing and warnings
 │   │   ├── smartcrop.py             # Detection and smoothing
 │   │   ├── waveform.py              # Waveform and silences
+│   │   ├── tts.py                   # Voices: local server and Gemini
+│   │   ├── dub.py                   # Sentence audio and the dub track
 │   │   └── srt.py                   # SRT parser
 │   ├── ai/
 │   │   ├── llm.py                   # Sermon prompt, Gemini/OpenAI backends, cache
+│   │   ├── translate.py             # Translates and shortens sentences
 │   │   ├── heuristic.py             # Clip selection without AI
 │   │   └── clips.py                 # Parsing, validation, ranking
 │   ├── edit/
 │   │   ├── plan.py                  # Edit plan
+│   │   ├── sentences.py             # Sentences of a clip
+│   │   ├── dubbing.py               # Fits voices in time, translated captions
+│   │   ├── localize.py              # Translates and dubs whatever a clip is missing
 │   │   └── planner.py               # Proposal → plan (edges, captions, framing)
 │   ├── render/
 │   │   ├── ffmpeg_render.py         # Plan renderer, exact frame, and proof
@@ -275,6 +290,15 @@ OPENAI_MODEL=model-name
 
 The transcript is sent in chunks of 10,000 characters, about 5,000 tokens each, one request at a time. If your model's context is smaller than 8,000 tokens, lower `MAX_TRANSCRIPT_CHARS`. Cancelling an analysis closes the connection, so the server can stop generating.
 
+### 5. Voice Setup (optional)
+
+To dub, open **Configurações → Voz e tradução** (voice and translation), pick the language and the voice engine, and click **Testar voz** (test voice):
+
+- **Gemini:** uses the same API key as the AI. Dubbing consumes your quota.
+- **Servidor local** (local server): enter the address. The server must accept `POST /v1/audio/speech` in the OpenAI format and return WAV. If it also answers `GET /v1/voices`, the app lists the voices; otherwise type the voice name.
+
+Translating needs an AI (Gemini or local). With **Sem IA**, the app can only dub sentences that already have text.
+
 ---
 
 ## Usage
@@ -297,6 +321,11 @@ Workflow in the app:
 2. Click **Transcrever e analisar** (transcribe and analyze).
 3. In **Edição** (editing), watch each clip's preview. Looks good? Click **Renderizar** (render).
 4. If something is off, fix it right there and render.
+
+To translate a video:
+1. In **Origem**, choose the **Idioma do vídeo** (video language), or **Automático**, before analyzing. The wrong language ruins the transcript.
+2. In **Edição → Idioma**, pick **Traduzidas** (translated captions), **Dublado** (dubbed), or both, and click **Traduzir e dublar**.
+3. Check the sentences, listen to the preview, and render. **Usar nos cortes marcados** copies the choices to the other selected clips; whatever is missing is translated and dubbed before rendering.
 
 When you need them:
 - **Propostas** (proposals): the list of clips with score and reason, to select, adjust, or add clips. **Renderizar direto** skips the preview.
@@ -352,6 +381,16 @@ python scripts/gui.py
 | `OPENAI_API_KEY` | `none` | API key if required by the server |
 | `MIN_CLIP_SCORE` | `8.5` | Minimum score for a clip to be suggested, 0 to 10 |
 | `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Max characters per chunk |
+
+### Translation and Voice (app only)
+| Variable | Default | Description |
+|---|---|---|
+| `TRANSLATE_LANGUAGE` | `pt-BR` | Target language: `pt-BR`, `es`, `en`, `fr`, `it`, or `de` |
+| `TTS_BACKEND` | `gemini` | `gemini` or `server` (local server) |
+| `GEMINI_TTS_MODEL` / `GEMINI_TTS_VOICE` | `gemini-3.8-flash-tts` / `Charon` | Gemini model and voice (uses `GEMINI_API_KEY`) |
+| `TTS_BASE_URL` | `http://127.0.0.1:8085/v1` | Voice server address |
+| `TTS_MODEL` / `TTS_VOICE` | - | Server model and voice (empty = automatic) |
+| `TTS_API_KEY` | `none` | Key, if the server requires one |
 
 ### Transcription, Cache, and Projects
 | Variable | Default | Description |
@@ -419,6 +458,8 @@ A rendered video is not overwritten: the next one with the same title gets a num
 - **Slow transcription on CPU:** switch `WHISPER_MODEL` to `small` (or `tiny`/`base`) and set `WHISPER_LANGUAGE=pt`.
 - **The local AI does not answer:** use **Testar conexão** in **Configurações**. The server must be running, and the address usually ends in `/v1`. The test fixes an address that lacks `/v1` or ends in `/chat/completions` by itself.
 - **The video does not play in the preview:** formats WebView2 cannot open are converted into a light copy of just that part. Rendering still uses the original.
+- **The transcript of an English video makes no sense:** the language was fixed to Portuguese. Choose the **Idioma do vídeo** in **Origem** and analyze again.
+- **“Não cabe: encurte” (doesn't fit: shorten) on a dubbed sentence:** shorten its text in the **Idioma** tab or extend the end of the clip.
 - **Gemini API timeout:** requests time out cleanly after 120s instead of hanging forever. Re-run **Transcrever e analisar** to reuse the 2-day video and transcript cache immediately.
 - **Old Wails taskbar icon on Windows:** close any previously running `*-dev.exe` binary and launch `desktop/build/bin/semente.exe` (or restart `wails dev`).
 

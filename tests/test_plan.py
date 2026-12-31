@@ -9,7 +9,9 @@ from engine.edit.plan import (
     EditPlan,
     Framing,
     Keyframe,
+    Sentence,
     TimeMap,
+    Translation,
     frame_position,
     normalize_cuts,
     plan_captions,
@@ -125,3 +127,74 @@ def test_the_air_left_on_purpose_at_the_end_stays():
 def test_build_blocks_restarts_grouping_at_the_clip_start(segments):
     blocks = build_blocks(segments, 0.9, 4.0, max_words=2)
     assert [[w.text for w in b.words] for b in blocks] == [["Você"], ["tem", "fé?"], ["Então", "ande."]]
+
+
+def test_translation_survives_json_round_trip():
+    translation = Translation(
+        language="es",
+        captions=True,
+        audio=True,
+        engine="gemini",
+        voice="Kore",
+        original_db=-12.0,
+        sentences=[
+            Sentence(
+                id="s1000",
+                start=1.0,
+                end=2.5,
+                source="God is love.",
+                text="Dios es amor.",
+                translated_from="God is love.",
+                edited=True,
+                shortened=1,
+                audio="s1000.wav",
+                duration=1.4,
+                words=[CaptionWord(0.0, 0.4, "Dios"), CaptionWord(0.4, 0.7, "es"), CaptionWord(0.7, 1.4, "amor.")],
+            )
+        ],
+        title="Dios es amor",
+        description="Un mensaje corto.",
+        hashtags=["#fe", "#amor"],
+    )
+    plan = EditPlan(cuts=[Cut(1, 3)], translation=translation)
+    restored = EditPlan.from_dict(json.loads(json.dumps(plan.to_dict())))
+    assert restored.to_dict() == plan.to_dict()
+    assert restored.translation is not None
+    assert restored.translation.active is True
+
+
+def test_plan_without_translation_loads_as_none():
+    plan = EditPlan.from_dict({"cuts": [{"start": 0, "end": 2}]})
+    assert plan.translation is None
+
+
+def test_translation_sanitizes_language_and_original_db():
+    low = EditPlan.from_dict(
+        {
+            "cuts": [{"start": 0, "end": 2}],
+            "translation": {"language": "zz", "original_db": -80},
+        }
+    )
+    assert low.translation is not None
+    assert low.translation.language == "pt-BR"
+    assert low.translation.original_db == -40.0
+    assert low.translation.active is False
+
+    high = EditPlan.from_dict(
+        {
+            "cuts": [{"start": 0, "end": 2}],
+            "translation": {"language": "fr", "original_db": 10},
+        }
+    )
+    assert high.translation is not None
+    assert high.translation.language == "fr"
+    assert high.translation.original_db == 0.0
+
+    muted = EditPlan.from_dict(
+        {
+            "cuts": [{"start": 0, "end": 2}],
+            "translation": {"original_db": None},
+        }
+    )
+    assert muted.translation is not None
+    assert muted.translation.original_db is None

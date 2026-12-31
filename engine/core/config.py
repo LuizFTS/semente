@@ -157,6 +157,15 @@ class Settings:
     render_engine: str = "ffmpeg"  # ffmpeg | moviepy
     video_encoder: str = "auto"  # auto | libx264 | h264_nvenc | h264_qsv | h264_amf
     grade: VideoGrade = field(default_factory=VideoGrade)
+    # Translation and dubbing
+    target_language: str = "pt-BR"
+    tts_backend: str = "gemini"  # gemini | server
+    tts_base_url: str = "http://127.0.0.1:8085/v1"
+    tts_model: str = ""
+    tts_api_key: str = "none"
+    tts_voice: str = ""
+    gemini_tts_model: str = "gemini-3.8-flash-tts"
+    gemini_tts_voice: str = "Charon"
 
     @property
     def llm_model(self) -> str:
@@ -230,6 +239,14 @@ class Settings:
             render_engine=_env("RENDER_ENGINE", cls.render_engine).lower(),
             video_encoder=_env("VIDEO_ENCODER", cls.video_encoder).lower(),
             grade=grade,
+            target_language=_env("TRANSLATE_LANGUAGE", cls.target_language),
+            tts_backend=_env("TTS_BACKEND", cls.tts_backend).lower(),
+            tts_base_url=_env("TTS_BASE_URL", cls.tts_base_url),
+            tts_model=_env("TTS_MODEL", cls.tts_model),
+            tts_api_key=_env("TTS_API_KEY", cls.tts_api_key),
+            tts_voice=_env("TTS_VOICE", cls.tts_voice),
+            gemini_tts_model=_env("GEMINI_TTS_MODEL", cls.gemini_tts_model),
+            gemini_tts_voice=_env("GEMINI_TTS_VOICE", cls.gemini_tts_voice),
         )
 
 

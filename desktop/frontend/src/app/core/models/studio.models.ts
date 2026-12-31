@@ -62,6 +62,14 @@ export interface Settings {
   render_engine: string;
   video_encoder: string;
   grade: VideoGrade;
+  target_language: string;
+  tts_backend: string;
+  tts_base_url: string;
+  tts_model: string;
+  tts_api_key: string;
+  tts_voice: string;
+  gemini_tts_model: string;
+  gemini_tts_voice: string;
 }
 
 export interface ClipItem {
@@ -175,8 +183,48 @@ export function defaultSettings(): Settings {
       denoise: true,
       protect_highlights: true,
     },
+    target_language: 'pt-BR',
+    tts_backend: 'gemini',
+    tts_base_url: 'http://127.0.0.1:8085/v1',
+    tts_model: '',
+    tts_api_key: 'none',
+    tts_voice: '',
+    gemini_tts_model: 'gemini-3.8-flash-tts',
+    gemini_tts_voice: 'Charon',
   };
 }
+
+export const VIDEO_LANGUAGES: { code: string; label: string }[] = [
+  { code: '', label: 'Automático' },
+  { code: 'pt', label: 'Português' },
+  { code: 'en', label: 'Inglês' },
+  { code: 'es', label: 'Espanhol' },
+  { code: 'fr', label: 'Francês' },
+  { code: 'it', label: 'Italiano' },
+  { code: 'de', label: 'Alemão' },
+];
+
+/** Empty or whitespace counts as automatic detection (null). */
+export function normalizeVideoLanguage(value: string | null | undefined): string | null {
+  const code = (value ?? '').trim();
+  return code || null;
+}
+
+/** Keeps an unknown stored language code as one extra option so it isn't silently lost. */
+export function videoLanguageOptions(current: string | null | undefined): { code: string; label: string }[] {
+  const code = normalizeVideoLanguage(current);
+  if (!code || VIDEO_LANGUAGES.some((l) => l.code === code)) return VIDEO_LANGUAGES;
+  return [...VIDEO_LANGUAGES, { code, label: code }];
+}
+
+export const TARGET_LANGUAGES: { code: string; label: string }[] = [
+  { code: 'pt-BR', label: 'Português (BR)' },
+  { code: 'es', label: 'Espanhol' },
+  { code: 'en', label: 'Inglês' },
+  { code: 'fr', label: 'Francês' },
+  { code: 'it', label: 'Italiano' },
+  { code: 'de', label: 'Alemão' },
+];
 
 export const CRITERIA: { key: string; label: string; help: string }[] = [
   { key: 'hook', label: 'Gancho', help: 'O começo prende a atenção' },

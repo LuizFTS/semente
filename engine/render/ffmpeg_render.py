@@ -13,9 +13,11 @@ from pathlib import Path
 
 from engine.ai.clips import Clip
 from engine.core.config import Settings, VideoGrade
+from engine.edit.dubbing import check_ready
 from engine.edit.plan import EditPlan, Framing, Segment, TimeMap, frame_position, plan_captions
 from engine.edit.planner import plan_clip
-from engine.media.probe import VideoInfo, crop_box, ffmpeg_available, probe_video
+from engine.media.dub import dub_track
+from engine.media.probe import MAX_INLINE_GRAPH, VideoInfo, crop_box, ffmpeg_available, probe_video
 from engine.render.ass import write_ass
 from engine.render.color_grade import build_color_filters
 
@@ -32,7 +34,6 @@ __all__ = [
 
 DYNAMIC_ZOOM = 0.06  # 1.00x -> 1.06x across the clip
 ZOOM_ANCHOR_Y = 0.4  # zoom towards the upper body rather than the exact middle
-MAX_INLINE_GRAPH = 16000  # beyond this it may not fit in a Windows command line; a file needs FFmpeg 7+
 JOIN_FADE = 0.012  # inaudible fade on both sides of an internal cut, avoids clicks
 
 
@@ -202,6 +203,7 @@ def render_plan(
     settings: Settings,
     info: VideoInfo | None = None,
     proof: bool = False,
+    dub_folder: Path | None = None,
     log=print,
     progress: Callable[[float, str], None] | None = None,
     cancel_event: threading.Event | None = None,
@@ -210,6 +212,8 @@ def render_plan(
     info = info or probe_video(video_path)
     fps = min(info.fps, 30.0) if proof else info.fps
     tmap = TimeMap(plan.cuts, fps=fps)
+    check_ready(plan, tmap, dub_folder)
+
     total = tmap.duration
     style, grade = plan.style or settings.subtitles, plan.grade or settings.grade
     width, height = settings.width, settings.height
@@ -218,15 +222,20 @@ def render_plan(
         width = int(round(height * settings.width / settings.height)) & ~1
     crop_w, crop_h = crop_window(info, plan.framing, settings.width, settings.height)
 
-    encoder = "libx264" if proof else detect_video_encoder(settings.video_encoder)
-    encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "26"] if proof else _encoder_args(encoder)
-    log(("Gerando prova" if proof else "Renderizando") + f" via FFmpeg + libass (encoder: {encoder})...")
-
     tmp = Path(tempfile.mkdtemp(prefix="semente-ass-"))
     # Written next to the final name and moved at the end: a failed or cancelled render never
     # leaves a broken video behind.
     partial = output.with_name(f"{output.stem}.parcial{output.suffix}")
     try:
+        dub_active = bool(plan.translation and plan.translation.audio)
+        track = dub_track(plan, tmap, dub_folder, tmp) if dub_active else None
+        keep_original = info.has_audio and (not dub_active or plan.translation.original_db is not None)
+        has_audio = keep_original or track is not None
+
+        encoder = "libx264" if proof else detect_video_encoder(settings.video_encoder)
+        encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "26"] if proof else _encoder_args(encoder)
+        log(("Gerando prova" if proof else "Renderizando") + f" via FFmpeg + libass (encoder: {encoder})...")
+
         inputs: list[str] = []
         chains: list[str] = []
         joints: list[str] = []
@@ -236,14 +245,34 @@ def render_plan(
             crop = _crop_filter(info, plan.framing, seg, crop_w, crop_h)
             chains.append(f"[{i}:v:0]setpts=PTS-STARTPTS,fps={fps:.6f},{crop},setsar=1[v{i}]")
             joints.append(f"[v{i}]")
-            if info.has_audio:
+            if keep_original:
                 audio = ["aresample=48000", "asetpts=PTS-STARTPTS"]
                 if many:
                     audio.append(f"afade=t=in:st=0:d={JOIN_FADE}")
                     audio.append(f"afade=t=out:st={max(0.0, seg.duration - JOIN_FADE):.4f}:d={JOIN_FADE}")
                 chains.append(f"[{i}:a:0]{','.join(audio)}[a{i}]")
                 joints.append(f"[a{i}]")
-        chains.append(f"{''.join(joints)}concat=n={len(tmap.segments)}:v=1:a={int(info.has_audio)}[vc]" + ("[ac]" if info.has_audio else ""))
+        chains.append(
+            f"{''.join(joints)}concat=n={len(tmap.segments)}:v=1:a={int(keep_original)}[vc]"
+            + ("[ac]" if keep_original else "")
+        )
+
+        if track is not None:
+            dub_idx = len(tmap.segments)
+            inputs += ["-i", str(track)]
+            # Duplicate mono into both stereo channels without the -3 dB down/upmix attenuation.
+            stereo_dub = f"[{dub_idx}:a:0]pan=stereo|c0=c0|c1=c0"
+            if keep_original:
+                chains.append(f"[ac]volume={plan.translation.original_db:.1f}dB[aorig]")
+                chains.append(f"{stereo_dub}[adub]")
+                # longest: the original can end a little before the clip and must not cut the dub
+                chains.append("[aorig][adub]amix=inputs=2:duration=longest:normalize=0[amix]")
+                audio_in = "[amix]"
+            else:
+                chains.append(f"{stereo_dub}[ac]")
+                audio_in = "[ac]"
+        else:
+            audio_in = "[ac]"
 
         zoom = f"1+{DYNAMIC_ZOOM}*min(1,on/{max(1, round(total * fps))})" if _uses_dynamic_zoom(plan, settings) else None
         # Before the captions, which keep their pure colors.
@@ -269,7 +298,7 @@ def render_plan(
             chains.append(f"[vc]{','.join([*video, *ending])}[vout]")
 
         maps = ["-map", "[vout]"]
-        if info.has_audio:
+        if has_audio:
             audio = []
             if abs(plan.volume_db) > 0.05:
                 audio.append(f"volume={plan.volume_db:.1f}dB")
@@ -280,7 +309,7 @@ def render_plan(
                 audio.append(f"afade=t=in:st=0:d={fade_in:.3f}")
             if fade_out > 0.02:
                 audio.append(f"afade=t=out:st={total - fade_out:.3f}:d={fade_out:.3f}")
-            chains.append(f"[ac]{','.join(audio or ['anull'])}[aout]")
+            chains.append(f"{audio_in}{','.join(audio or ['anull'])}[aout]")
             maps += ["-map", "[aout]", "-c:a", "aac", "-b:a", "128k" if proof else "192k"]
 
         graph = ";\n".join(chains)

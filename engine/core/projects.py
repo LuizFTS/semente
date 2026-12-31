@@ -72,6 +72,9 @@ class ProjectStore:
     def exists(self, pid: str) -> bool:
         return (self._dir(pid) / "project.json").is_file()
 
+    def dub_dir(self, pid: str) -> Path:
+        return self._dir(pid) / "dub"
+
     def delete(self, pid: str) -> None:
         with self._lock:
             folder = self._dir(pid)

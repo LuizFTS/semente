@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+MAX_INLINE_GRAPH = 16000  # beyond this it may not fit in a Windows command line; a file needs FFmpeg 7+
+
 
 @dataclass
 class VideoInfo:

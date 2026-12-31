@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from engine.core.config import SubtitleStyle, VideoGrade, grade_from_dict, subtitles_from_dict
+from engine.core.languages import LANGUAGES
 from engine.render.captions import Caption, Word, group_words
 
 PLAN_VERSION = 1
@@ -79,6 +80,39 @@ class CaptionBlock:
 
 
 @dataclass
+class Sentence:
+    id: str
+    start: float
+    end: float
+    source: str
+    text: str = ""
+    translated_from: str = ""
+    edited: bool = False
+    shortened: int = 0
+    audio: str = ""
+    duration: float = 0.0  # natural length in seconds
+    words: list[CaptionWord] = field(default_factory=list)  # relative to the start of the audio
+
+
+@dataclass
+class Translation:
+    language: str = "pt-BR"
+    captions: bool = False
+    audio: bool = False
+    engine: str = ""
+    voice: str = ""
+    original_db: float | None = None  # None = muted
+    sentences: list[Sentence] = field(default_factory=list)
+    title: str = ""
+    description: str = ""
+    hashtags: list[str] = field(default_factory=list)
+
+    @property
+    def active(self) -> bool:
+        return self.captions or self.audio
+
+
+@dataclass
 class PlanWarning:
     type: str
     start: float
@@ -103,6 +137,7 @@ class EditPlan:
     auto_start: float = 0.0  # what the automation proposed, for "restore automatic"
     auto_end: float = 0.0
     edited: bool = False
+    translation: Translation | None = None
     version: int = PLAN_VERSION
 
     @property
@@ -185,7 +220,51 @@ class EditPlan:
             auto_start=_num(raw.get("auto_start"), cuts[0].start, 0.0),
             auto_end=_num(raw.get("auto_end"), cuts[-1].end, 0.0),
             edited=bool(raw.get("edited")),
+            translation=_translation_from_dict(raw.get("translation")),
         )
+
+
+def _translation_from_dict(raw: Any) -> Translation | None:
+    if not raw:
+        return None
+    language = str(raw.get("language") or "pt-BR")
+    if language not in LANGUAGES:
+        language = "pt-BR"
+    raw_db = raw.get("original_db")
+    sentences: list[Sentence] = []
+    for s in raw.get("sentences") or []:
+        words = [
+            CaptionWord(_num(w.get("t0"), 0.0, 0.0), _num(w.get("t1"), 0.0, 0.0), str(w.get("text") or "").strip())
+            for w in s.get("words") or []
+        ]
+        words = [w for w in words if w.text and w.t1 > w.t0]
+        sentences.append(
+            Sentence(
+                id=str(s.get("id") or new_id()),
+                start=_num(s.get("start"), 0.0, 0.0),
+                end=_num(s.get("end"), 0.0, 0.0),
+                source=str(s.get("source") or ""),
+                text=str(s.get("text") or ""),
+                translated_from=str(s.get("translated_from") or ""),
+                edited=bool(s.get("edited")),
+                shortened=max(0, int(_num(s.get("shortened"), 0))),
+                audio=str(s.get("audio") or ""),
+                duration=_num(s.get("duration"), 0.0, 0.0),
+                words=words,
+            )
+        )
+    return Translation(
+        language=language,
+        captions=bool(raw.get("captions")),
+        audio=bool(raw.get("audio")),
+        engine=str(raw.get("engine") or ""),
+        voice=str(raw.get("voice") or ""),
+        original_db=None if raw_db is None else _num(raw_db, 0.0, -40.0, 0.0),
+        sentences=sentences,
+        title=str(raw.get("title") or ""),
+        description=str(raw.get("description") or ""),
+        hashtags=[str(h) for h in raw.get("hashtags") or []],
+    )
 
 
 def normalize_cuts(cuts: list[Cut], duration: float | None = None) -> list[Cut]:
@@ -253,6 +332,15 @@ class TimeMap:
                 return s.out + (t - s.start)
         return None
 
+    def to_source(self, out: float) -> float:
+        """Source time of an output time, clamped to the ends. At a join, returns the next piece's start."""
+        if out <= 0.0:
+            return self.segments[0].start
+        for s in self.segments:
+            if out < s.out + s.duration:
+                return s.start + (out - s.out)
+        return self.segments[-1].end
+
 
 def frame_position(framing: Framing, t: float) -> tuple[float, float]:
     """Crop center at source time ``t``: linear between keyframes, held outside them."""
@@ -275,20 +363,25 @@ def plan_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False) -> l
     """
     if not plan.captions_on:
         return []
-    captions: list[Caption] = []
-    for seg in tmap.segments:
-        shift = 0.0 if source_time else seg.out - seg.start
-        for block in plan.captions:
-            if block.hidden or block.words[-1].t1 <= seg.start or block.words[0].t0 >= seg.end:
-                continue
-            words: list[Word] = []
-            for w in block.words:
-                t0, t1 = max(w.t0, seg.start), min(w.t1, seg.end)
-                if t1 - t0 < min(0.06, (w.t1 - w.t0) / 2):
+    if plan.translation and plan.translation.captions:
+        from engine.edit.dubbing import translated_captions
+
+        captions = translated_captions(plan, tmap, source_time=source_time)
+    else:
+        captions = []
+        for seg in tmap.segments:
+            shift = 0.0 if source_time else seg.out - seg.start
+            for block in plan.captions:
+                if block.hidden or block.words[-1].t1 <= seg.start or block.words[0].t0 >= seg.end:
                     continue
-                words.append(Word(t0 + shift, t1 + shift, w.text))
-            if words:
-                captions.append(Caption(words[0].start, words[-1].end, words))
+                words: list[Word] = []
+                for w in block.words:
+                    t0, t1 = max(w.t0, seg.start), min(w.t1, seg.end)
+                    if t1 - t0 < min(0.06, (w.t1 - w.t0) / 2):
+                        continue
+                    words.append(Word(t0 + shift, t1 + shift, w.text))
+                if words:
+                    captions.append(Caption(words[0].start, words[-1].end, words))
     for a, b in zip(captions, captions[1:], strict=False):
         if a.end > b.start:
             a.end = b.start

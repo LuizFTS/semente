@@ -1,4 +1,13 @@
-import type { CaptionBlock, Cut, EditPlan, Framing, Keyframe, PlanWarning } from '../../core/models/plan.models';
+import type {
+  CaptionBlock,
+  Cut,
+  EditPlan,
+  Framing,
+  Keyframe,
+  PlanWarning,
+  Sentence,
+  Translation,
+} from '../../core/models/plan.models';
 import type { VideoGrade } from '../../core/models/studio.models';
 
 export const MIN_CUT = 0.1;
@@ -295,4 +304,156 @@ export function gradePreview(g: VideoGrade): { r: string; g: string; b: string; 
       return clamp(v, 0, 1).toFixed(4);
     }).join(' ');
   return { r: table(g.warmth), g: table(0), b: table(-g.warmth), saturation: g.saturation };
+}
+
+// --- Translation and dubbing ------------------------------------------------------------------
+
+const clearAudio = (s: Sentence): Sentence => ({ ...s, audio: '', duration: 0, words: [] });
+
+export function emptyTranslation(language: string): Translation {
+  return {
+    language,
+    captions: false,
+    audio: false,
+    engine: '',
+    voice: '',
+    original_db: null,
+    sentences: [],
+    title: '',
+    description: '',
+    hashtags: [],
+  };
+}
+
+/** Merge a finished translation from the engine into the current one, preserving local choices and edits. */
+export function mergeTranslation(current: Translation, done: Translation): Translation {
+  if (done.language !== current.language) return current;
+  const engine = current.engine || done.engine;
+  const voice = current.voice || done.voice;
+  const wrongVoice = engine !== done.engine || voice !== done.voice;
+
+  const currentById = new Map(current.sentences.map((s) => [s.id, s]));
+  const doneIds = new Set(done.sentences.map((s) => s.id));
+  const sentences: Sentence[] = done.sentences.map((s) => {
+    const local = currentById.get(s.id);
+    // A blank text asked for this automatic translation.
+    if (local?.edited && local.text.trim() && local.text !== s.text) return local;
+    return wrongVoice ? clearAudio(s) : s;
+  });
+  for (const local of current.sentences) {
+    if (local.edited && !doneIds.has(local.id)) sentences.push(local);
+  }
+  sentences.sort((a, b) => a.start - b.start);
+
+  const keepTitle = current.title.trim() !== '';
+  return {
+    language: current.language,
+    captions: current.captions,
+    audio: current.audio,
+    engine,
+    voice,
+    original_db: current.original_db,
+    sentences,
+    title: keepTitle ? current.title : done.title,
+    description: keepTitle ? current.description : done.description,
+    hashtags: keepTitle ? current.hashtags : done.hashtags,
+  };
+}
+
+/** Undo and redo go back to the user's choices, not to a time before the engine finished its work. */
+export function keepFinished(target: Translation, now: Translation): Translation {
+  if (target.language !== now.language) return target;
+  const engine = target.engine || now.engine;
+  const voice = target.voice || now.voice;
+  const finished = new Map(
+    now.sentences.map((s) => [s.id, engine === now.engine && voice === now.voice ? s : clearAudio(s)])
+  );
+  const sentences = target.sentences.length
+    ? target.sentences.map((s) => {
+        const done = finished.get(s.id);
+        const waiting = !s.text.trim() || (done?.text === s.text && !s.audio);
+        return done && waiting ? done : s;
+      })
+    : [...finished.values()];
+  const post = target.title.trim() ? target : now;
+  return { ...target, engine, voice, sentences, title: post.title, description: post.description, hashtags: post.hashtags };
+}
+
+/** Mark only the matching sentence as edited and clear its audio. Same text returns the same list. */
+export function editSentence(list: Sentence[], id: string, text: string): Sentence[] {
+  const index = list.findIndex((s) => s.id === id);
+  if (index < 0 || list[index].text === text) return list;
+  return list.map((s, i) => (i === index ? { ...clearAudio(s), text, edited: true } : s));
+}
+
+/** Change the dubbing engine and voice, clearing all sentence audio. Same pair returns the same object. */
+export function withVoice(t: Translation, engine: string, voice: string): Translation {
+  if (t.engine === engine && t.voice === voice) return t;
+  return { ...t, engine, voice, sentences: t.sentences.map(clearAudio) };
+}
+
+/** Apply a partial translation change, resetting dependent text or voice fields as needed. */
+export function patchTranslation(current: Translation, patch: Partial<Translation>): Translation {
+  const languageChanged = patch.language !== undefined && patch.language !== current.language;
+  const engine = patch.engine ?? current.engine;
+  const engineChanged = engine !== current.engine;
+  const voice = patch.voice !== undefined ? patch.voice : languageChanged || engineChanged ? '' : current.voice;
+  const base: Translation = languageChanged
+    ? { ...current, ...patch, engine: current.engine, voice: current.voice, sentences: [], title: '', description: '', hashtags: [] }
+    : { ...current, ...patch, engine: current.engine, voice: current.voice };
+  return withVoice(base, engine, voice);
+}
+
+/** Copy language, voice and mode choices to another clip without copying sentences. */
+export function copyTranslation(source: Translation, target: Translation | null | undefined): Translation {
+  const base = target ?? emptyTranslation(source.language);
+  return patchTranslation(base, {
+    language: source.language,
+    engine: source.engine,
+    voice: source.voice,
+    original_db: source.original_db,
+    captions: source.captions,
+    audio: source.audio,
+  });
+}
+
+/** Distance in seconds between the expected dub position and where wall-clock playback should be. */
+export function dubDrift(playedFrom: number, startedAt: number, now: number, expected: number): number {
+  return Math.abs(expected - (playedFrom + (now - startedAt)));
+}
+
+export interface SentenceStatus {
+  label: string;
+  problem: boolean;
+  retranslate?: boolean;
+}
+
+/** Status text for one translated sentence, first match wins. Speed and flags apply only when dubbing is on. */
+export function sentenceStatus(
+  sentence: Pick<Sentence, 'text' | 'edited' | 'audio'>,
+  info: { state: 'pending' | 'outdated' | 'ready'; speed: number; flag: string } | undefined,
+  audioOn: boolean
+): SentenceStatus {
+  const st = info?.state ?? 'pending';
+  if (st === 'outdated' && sentence.edited) {
+    return { label: 'o original mudou', problem: true, retranslate: true };
+  }
+  if (!sentence.text.trim() || st === 'pending') {
+    return { label: 'aguardando', problem: false };
+  }
+  if (audioOn && !sentence.audio) {
+    return { label: 'aguardando', problem: false };
+  }
+  if (audioOn && info) {
+    if (info.flag === 'overflow') {
+      return { label: 'não cabe: encurte', problem: true };
+    }
+    if (info.flag === 'late') {
+      return { label: 'atrasa a próxima', problem: false };
+    }
+    if (info.speed > 1.005) {
+      return { label: `acelerada ${info.speed.toFixed(2).replace('.', ',')}x`, problem: false };
+    }
+  }
+  return { label: 'ok', problem: false };
 }
