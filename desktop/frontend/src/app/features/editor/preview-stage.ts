@@ -12,6 +12,7 @@ import {
   clipStart,
   cropBox,
   cutsDuration,
+  dubDrift,
   gradePreview,
   nextPlayable,
   placeFrame,
@@ -21,6 +22,10 @@ import {
 const asset = (file: string): string => new URL(`jassub/${file}`, document.baseURI).href;
 /** Extra seconds converted around the clip when the browser can't play the original file. */
 const PROXY_MARGIN = 10;
+/** Maximum drift in seconds before the dub is restarted at the preview's position. */
+const DUB_DRIFT_LIMIT = 0.08;
+/** Short fade-in on dub start to avoid clicks. */
+const DUB_RAMP_SECONDS = 0.01;
 
 /**
  * The 9:16 stage. Plays the original video cropped, colored and captioned with the same rules (and
@@ -126,7 +131,21 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
   private waitingAt = -1;
   private pendingSeek: number | null = null;
   private frameId = 0;
-  private audio?: { context: AudioContext; gain: GainNode };
+  private audio?: {
+    context: AudioContext;
+    original: GainNode;
+    master: GainNode;
+    dubGain: GainNode;
+    playersConnected: boolean;
+  };
+  private dubFile = '';
+  private dubBuffer: AudioBuffer | null = null;
+  private dubSource: AudioBufferSourceNode | null = null;
+  private dubPlayedFrom = 0;
+  private dubStartedAt = 0;
+  private dubPastEnd = false;
+  private dubRequest = 0;
+  private destroyed = false;
   private libass?: JASSUB;
   private libassFont = '';
   private painted = '';
@@ -152,7 +171,10 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
       untracked(() => this.queueCaptions(script.ass, script.font));
     });
     effect(() => {
-      if (!this.editor.playing()) this.players.forEach((v) => v.pause());
+      if (!this.editor.playing()) {
+        this.players.forEach((v) => v.pause());
+        this.stopDub();
+      }
     });
     // The converted copy covers only one stretch: follow the clip when it leaves it.
     effect(() => {
@@ -170,6 +192,20 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
     effect(() => {
       this.editor.clipId();
       this.still.set(null);
+    });
+    // Keep the mixed preview dub track decoded for the open clip.
+    effect(() => {
+      const dub = this.editor.dub();
+      const clipId = this.editor.clipId();
+      const file = dub && dub.clip_id === clipId ? dub.file : '';
+      untracked(() => {
+        if (!file) {
+          this.clearDub();
+          return;
+        }
+        if (file === this.dubFile) return;
+        void this.loadDub(file);
+      });
     });
   }
 
@@ -197,8 +233,10 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     cancelAnimationFrame(this.frameId);
     this.editor.playing.set(false);
+    this.clearDub();
     this.players.forEach((v) => {
       v.pause();
       v.removeAttribute('src');
@@ -208,6 +246,7 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
     this.proxyRequest++;
     void this.libass?.destroy();
     void this.audio?.context.close();
+    this.audio = undefined;
   }
 
   // --- Media ----------------------------------------------------------------------------------
@@ -287,6 +326,8 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
   }
 
   private seekTo(t: number): void {
+    this.stopDub();
+    this.dubPastEnd = false;
     this.editor.playhead.set(t);
     const video = this.players[this.front];
     // While a seek is running only the latest one matters: this keeps scrubbing responsive.
@@ -316,8 +357,15 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
     this.paint(t, plan.cuts, plan.framing, source);
     if (this.audio) {
       const muted = this.muted();
-      this.audio.gain.gain.value = muted ? 0 : Math.pow(10, plan.volume_db / 20);
+      const translation = plan.translation;
+      this.audio.master.gain.value = muted ? 0 : Math.pow(10, plan.volume_db / 20);
+      this.audio.original.gain.value = translation?.audio
+        ? translation.original_db === null
+          ? 0
+          : Math.pow(10, translation.original_db / 20)
+        : 1;
     }
+    this.syncDub(toOutput(plan.cuts, t), video);
   }
 
   /** Park the idle player at the next cut, so the join plays without a pause. */
@@ -340,16 +388,127 @@ export class PreviewStageComponent implements AfterViewInit, OnDestroy {
     this.waitingAt = -1;
   }
 
+  private ensureAudioContext() {
+    if (this.audio) return this.audio;
+    const context = new AudioContext();
+    const master = context.createGain();
+    const original = context.createGain();
+    const dubGain = context.createGain();
+    original.gain.value = 0; // tick() sets the real level before anything can be heard
+    original.connect(master);
+    dubGain.connect(master);
+    master.connect(context.destination);
+    this.audio = { context, original, master, dubGain, playersConnected: false };
+    return this.audio;
+  }
+
   private openAudio(): void {
-    if (this.audio) {
-      void this.audio.context.resume();
+    const audio = this.ensureAudioContext();
+    if (!audio.playersConnected) {
+      this.players.forEach((v) => audio.context.createMediaElementSource(v).connect(audio.original));
+      audio.playersConnected = true;
+    }
+    void audio.context.resume();
+  }
+
+  private clearDub(): void {
+    this.dubRequest++;
+    this.dubFile = '';
+    this.dubBuffer = null;
+    this.dubPastEnd = false;
+    this.stopDub();
+  }
+
+  private async loadDub(file: string): Promise<void> {
+    this.stopDub();
+    this.dubBuffer = null;
+    this.dubPastEnd = false;
+    this.dubFile = file;
+    const req = ++this.dubRequest;
+    try {
+      const base = await this.bridge.ensureMediaBaseUrl();
+      if (this.destroyed || req !== this.dubRequest) return;
+      if (!base) throw new Error('Endereço da mídia indisponível.');
+      const response = await fetch(`${base}/cache/${file}`);
+      if (this.destroyed || req !== this.dubRequest) return;
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.arrayBuffer();
+      if (this.destroyed || req !== this.dubRequest) return;
+      const audio = this.ensureAudioContext();
+      const buffer = await audio.context.decodeAudioData(data);
+      if (this.destroyed || req !== this.dubRequest) return;
+      this.dubBuffer = buffer;
+      this.dubPastEnd = false;
+    } catch (err) {
+      if (this.destroyed || req !== this.dubRequest) return;
+      this.dubFile = '';
+      this.bridge.appendLog(`Prévia da dublagem: ${String(err)}`, 'warn');
+    }
+  }
+
+  private syncDub(out: number, video: HTMLVideoElement): void {
+    const audio = this.audio;
+    const buffer = this.dubBuffer;
+    const active =
+      !!audio &&
+      !!buffer &&
+      this.editor.playing() &&
+      !video.seeking &&
+      !video.paused &&
+      this.pendingSeek === null &&
+      audio.context.state === 'running';
+    if (!active) {
+      this.dubPastEnd = false;
+      this.stopDub();
       return;
     }
-    const context = new AudioContext();
-    const gain = context.createGain();
-    gain.connect(context.destination);
-    this.players.forEach((v) => context.createMediaElementSource(v).connect(gain));
-    this.audio = { context, gain };
+    if (out >= buffer.duration) {
+      this.dubPastEnd = true;
+      this.stopDub();
+      return;
+    }
+    if (this.dubPastEnd) return;
+    if (this.dubSource) {
+      if (dubDrift(this.dubPlayedFrom, this.dubStartedAt, audio.context.currentTime, out) <= DUB_DRIFT_LIMIT) return;
+      this.stopDub();
+    }
+    this.startDub(buffer, Math.max(0, out));
+  }
+
+  private startDub(buffer: AudioBuffer, offset: number): void {
+    const audio = this.audio;
+    if (!audio || offset >= buffer.duration) return;
+    this.stopDub();
+    const source = audio.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.dubGain);
+    source.onended = () => {
+      if (this.dubSource !== source) return;
+      this.dubSource = null;
+      this.dubPastEnd = true;
+    };
+    const now = audio.context.currentTime;
+    audio.dubGain.gain.cancelScheduledValues(now);
+    audio.dubGain.gain.setValueAtTime(0, now);
+    audio.dubGain.gain.linearRampToValueAtTime(1, now + DUB_RAMP_SECONDS);
+    source.start(0, offset);
+    this.dubSource = source;
+    this.dubPlayedFrom = offset;
+    this.dubStartedAt = now;
+    this.dubPastEnd = false;
+  }
+
+  private stopDub(): void {
+    const source = this.dubSource;
+    if (!source) return;
+    this.dubSource = null;
+    source.onended = null;
+    try {
+      source.stop();
+    } catch {
+      // Stopping an already stopped or unstarted node throws.
+    }
+    source.disconnect();
   }
 
   // --- Picture --------------------------------------------------------------------------------
