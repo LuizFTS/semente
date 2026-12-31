@@ -20,6 +20,7 @@ import {
   editSentence,
   emptyTranslation,
   framePosition,
+  keepFinished,
   keepManual,
   mergeTranslation,
   outgrewFraming,
@@ -338,7 +339,11 @@ export class EditorService {
     const target = h[from][h[from].length - 1];
     this.history.set(id, { ...h, [from]: h[from].slice(0, -1), [to]: [...h[to], plan], key: '', at: 0 });
     this.historyVersion.update((v) => v + 1);
-    this.commit(id, target);
+    const translation =
+      target.translation && plan.translation
+        ? keepFinished(target.translation, plan.translation)
+        : target.translation;
+    this.commit(id, { ...target, translation });
   }
 
   private commit(id: string, plan: EditPlan): void {

@@ -360,6 +360,25 @@ export function mergeTranslation(current: Translation, done: Translation): Trans
   };
 }
 
+/** Undo and redo go back to the user's choices, not to a time before the engine finished its work. */
+export function keepFinished(target: Translation, now: Translation): Translation {
+  if (target.language !== now.language) return target;
+  const engine = target.engine || now.engine;
+  const voice = target.voice || now.voice;
+  const finished = new Map(
+    now.sentences.map((s) => [s.id, engine === now.engine && voice === now.voice ? s : clearAudio(s)])
+  );
+  const sentences = target.sentences.length
+    ? target.sentences.map((s) => {
+        const done = finished.get(s.id);
+        const waiting = !s.text.trim() || (done?.text === s.text && !s.audio);
+        return done && waiting ? done : s;
+      })
+    : [...finished.values()];
+  const post = target.title.trim() ? target : now;
+  return { ...target, engine, voice, sentences, title: post.title, description: post.description, hashtags: post.hashtags };
+}
+
 /** Mark only the matching sentence as edited and clear its audio. Same text returns the same list. */
 export function editSentence(list: Sentence[], id: string, text: string): Sentence[] {
   const index = list.findIndex((s) => s.id === id);

@@ -11,6 +11,7 @@ import {
   emptyTranslation,
   framePosition,
   gradePreview,
+  keepFinished,
   keepManual,
   mergeTranslation,
   mergeWithNext,
@@ -252,6 +253,20 @@ test('mergeTranslation keeps user choices and edited sentences, takes the rest f
   assert.equal(filled.description, 'Desc IA');
   assert.deepEqual(filled.hashtags, ['#ia']);
   assert.equal(filled.sentences[0].audio, 'd1.wav');
+});
+
+test('undoing a change made while translating keeps what the engine finished', () => {
+  const now = translation({ captions: true, audio: true, engine: 'server', voice: 'pm_alex', title: 'T', sentences: [sentence(), sentence({ id: 's2' })] });
+  const before = translation({ captions: true });
+  const undone = keepFinished(before, now);
+  assert.deepEqual([undone.audio, undone.title, undone.voice], [false, 'T', 'pm_alex']);
+  assert.deepEqual(undone.sentences, now.sentences);
+  // Undoing a text edit still brings back the old text and its voice.
+  const old = { ...now, sentences: [sentence({ text: 'Antes', audio: 'antes.wav' }), sentence({ id: 's2', audio: '' })] };
+  assert.deepEqual(keepFinished(old, now).sentences.map((s) => [s.text, s.audio]), [['Antes', 'antes.wav'], ['Olá mundo', 's1.wav']]);
+  // Another voice: the text stays, its audio has to be made again.
+  assert.deepEqual(keepFinished({ ...before, engine: 'server', voice: 'pf_dora' }, now).sentences.map((s) => [s.text, s.audio]), [['Olá mundo', ''], ['Olá mundo', '']]);
+  assert.equal(keepFinished(translation({ language: 'es' }), now).sentences.length, 0);
 });
 
 test('a cleared sentence takes the new automatic translation', () => {
