@@ -100,6 +100,14 @@ def settings_from_dict(raw: dict[str, Any] | None) -> Settings:
         render_engine=str(raw.get("render_engine", base.render_engine)).strip().lower() or "ffmpeg",
         video_encoder=str(raw.get("video_encoder", base.video_encoder)).strip().lower() or "auto",
         grade=grade,
+        target_language=str(raw.get("target_language", base.target_language)).strip() or base.target_language,
+        tts_backend=str(raw.get("tts_backend", base.tts_backend)).strip().lower() or base.tts_backend,
+        tts_base_url=str(raw.get("tts_base_url", base.tts_base_url)).strip() or base.tts_base_url,
+        tts_model=str(raw.get("tts_model", base.tts_model)).strip(),
+        tts_api_key=str(raw.get("tts_api_key", base.tts_api_key)).strip() or "none",
+        tts_voice=str(raw.get("tts_voice", base.tts_voice)).strip(),
+        gemini_tts_model=str(raw.get("gemini_tts_model", base.gemini_tts_model)).strip() or base.gemini_tts_model,
+        gemini_tts_voice=str(raw.get("gemini_tts_voice", base.gemini_tts_voice)).strip() or base.gemini_tts_voice,
     )
 
 

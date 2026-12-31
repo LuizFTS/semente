@@ -5,7 +5,18 @@ import subprocess
 import pytest
 
 # Whatever the developer configured in .env or in the shell must not change the results.
-_CONFIG = ("CEREBRO_", "GEMINI_", "GOOGLE_API_KEY", "OPENAI_", "WHISPER_", "USE_WHISPER_API", "SUBTITLE_", "VIDEO_")
+_CONFIG = (
+    "CEREBRO_",
+    "GEMINI_",
+    "GOOGLE_API_KEY",
+    "OPENAI_",
+    "WHISPER_",
+    "USE_WHISPER_API",
+    "SUBTITLE_",
+    "VIDEO_",
+    "TTS_",
+    "TRANSLATE_",
+)
 
 
 @pytest.fixture(autouse=True)
