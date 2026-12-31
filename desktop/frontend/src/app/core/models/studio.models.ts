@@ -194,6 +194,29 @@ export function defaultSettings(): Settings {
   };
 }
 
+export const VIDEO_LANGUAGES: { code: string; label: string }[] = [
+  { code: '', label: 'Automático' },
+  { code: 'pt', label: 'Português' },
+  { code: 'en', label: 'Inglês' },
+  { code: 'es', label: 'Espanhol' },
+  { code: 'fr', label: 'Francês' },
+  { code: 'it', label: 'Italiano' },
+  { code: 'de', label: 'Alemão' },
+];
+
+/** Empty or whitespace counts as automatic detection (null). */
+export function normalizeVideoLanguage(value: string | null | undefined): string | null {
+  const code = (value ?? '').trim();
+  return code || null;
+}
+
+/** Keeps an unknown stored language code as one extra option so it isn't silently lost. */
+export function videoLanguageOptions(current: string | null | undefined): { code: string; label: string }[] {
+  const code = normalizeVideoLanguage(current);
+  if (!code || VIDEO_LANGUAGES.some((l) => l.code === code)) return VIDEO_LANGUAGES;
+  return [...VIDEO_LANGUAGES, { code, label: code }];
+}
+
 export const TARGET_LANGUAGES: { code: string; label: string }[] = [
   { code: 'pt-BR', label: 'Português (BR)' },
   { code: 'es', label: 'Espanhol' },

@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ProjectSummary } from '../../core/models/plan.models';
+import { normalizeVideoLanguage, videoLanguageOptions } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { IconComponent } from '../../shared/components/icon';
 import { StepperComponent } from '../../shared/components/stepper';
@@ -56,6 +57,18 @@ import { ToggleComponent } from '../../shared/components/toggle';
             <button class="btn" (click)="bridge.pickOutputDir()">Escolher</button>
           </div>
           <span class="field-hint">Cada corte recebe o próprio título como nome. Nada é sobrescrito.</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="source-language">Idioma do vídeo</label>
+          <select
+            id="source-language"
+            [ngModel]="selectedVideoLanguage()"
+            (ngModelChange)="setVideoLanguage($event)">
+            @for (lang of languageOptions(); track lang.code) {
+              <option [value]="lang.code">{{ lang.label }}</option>
+            }
+          </select>
+          <span class="field-hint">O idioma errado prejudica a transcrição.</span>
         </div>
       </section>
 
@@ -251,6 +264,18 @@ export class SourceViewComponent {
   get picker(): string {
     const s = this.bridge.settings();
     return { gemini: s.gemini_model, openai: s.openai_model }[s.backend] ?? 'sem IA';
+  }
+
+  selectedVideoLanguage(): string {
+    return normalizeVideoLanguage(this.bridge.settings().language) ?? '';
+  }
+
+  languageOptions() {
+    return videoLanguageOptions(this.bridge.settings().language);
+  }
+
+  setVideoLanguage(value: string): void {
+    this.bridge.set({ language: normalizeVideoLanguage(value) });
   }
 
   date(p: ProjectSummary): string {

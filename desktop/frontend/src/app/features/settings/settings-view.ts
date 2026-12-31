@@ -1,15 +1,26 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, OnDestroy, OnInit, computed, effect, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { resolveGrade } from '../../core/models/grade-presets';
-import { Settings } from '../../core/models/studio.models';
+import {
+  Settings,
+  TARGET_LANGUAGES,
+  normalizeVideoLanguage,
+  videoLanguageOptions,
+} from '../../core/models/studio.models';
 import { AiCheck, BridgeService } from '../../core/services/bridge.service';
+import {
+  buildVoiceOptions,
+  shouldClearVoiceOnLanguageChange,
+  voiceForEngine,
+} from '../../core/utils/voices';
 import { CaptionStyleControlsComponent } from '../../shared/components/caption-style-controls';
 import { GradeControlsComponent } from '../../shared/components/grade-controls';
 import { IconComponent } from '../../shared/components/icon';
 import { SliderComponent } from '../../shared/components/slider';
 import { StepperComponent } from '../../shared/components/stepper';
 import { ToggleComponent } from '../../shared/components/toggle';
+import { VoiceControl } from '../../shared/voice-control';
 
 @Component({
   selector: 'app-settings-view',
@@ -193,8 +204,15 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 </select>
               </div>
               <div class="field">
-                <label class="field-label">Idioma</label>
-                <input type="text" class="mono" [ngModel]="bridge.settings().language" (ngModelChange)="bridge.set({ language: $event })" placeholder="auto" />
+                <label class="field-label" for="transcribe-language">Idioma</label>
+                <select
+                  id="transcribe-language"
+                  [ngModel]="selectedVideoLanguage()"
+                  (ngModelChange)="setVideoLanguage($event)">
+                  @for (lang of languageOptions(); track lang.code) {
+                    <option [value]="lang.code">{{ lang.label }}</option>
+                  }
+                </select>
               </div>
             </div>
             <app-toggle
@@ -212,6 +230,170 @@ import { ToggleComponent } from '../../shared/components/toggle';
                 <input type="text" class="mono" [ngModel]="bridge.settings().whisper_api_url" (ngModelChange)="bridge.set({ whisper_api_url: $event })" />
               </div>
             }
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Voz e tradução</h2>
+              <span class="panel-kicker">TTS</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="tts-target-language">Traduzir para</label>
+              <select
+                id="tts-target-language"
+                [ngModel]="bridge.settings().target_language"
+                (ngModelChange)="setTargetLanguage($event)">
+                @for (lang of targetLanguages; track lang.code) {
+                  <option [value]="lang.code">{{ lang.label }}</option>
+                }
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label" id="tts-engine-label">Voz gerada por</span>
+              <div class="segmented" role="group" aria-labelledby="tts-engine-label">
+                @for (b of ttsBackends; track b.id) {
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    [class.active]="bridge.settings().tts_backend === b.id"
+                    (click)="setVoiceSettings({ tts_backend: b.id })">
+                    {{ b.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            @if (bridge.settings().tts_backend === 'server') {
+              <p class="field-hint" style="margin: 0 0 12px">
+                Qualquer servidor compatível com o endpoint <span class="mono">/v1/audio/speech</span> da OpenAI.
+              </p>
+              <div class="grid-2">
+                <div class="field">
+                  <label class="field-label" for="tts-base-url">Endereço</label>
+                  <input
+                    id="tts-base-url"
+                    type="text"
+                    class="mono"
+                    [value]="bridge.settings().tts_base_url"
+                    (change)="setVoiceSettings({ tts_base_url: value($event) })" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="tts-model">Modelo</label>
+                  <input
+                    id="tts-model"
+                    type="text"
+                    class="mono"
+                    placeholder="automático"
+                    [value]="bridge.settings().tts_model"
+                    (change)="setVoiceSettings({ tts_model: value($event) })" />
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label class="field-label" for="tts-api-key">Chave de API (se o servidor pedir)</label>
+                  <input
+                    id="tts-api-key"
+                    type="password"
+                    class="mono"
+                    placeholder="none"
+                    [value]="bridge.settings().tts_api_key"
+                    (change)="setVoiceSettings({ tts_api_key: value($event) || 'none' })" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="tts-server-voice">Voz</label>
+                  @if (voice.useTextInput()) {
+                    <input
+                      id="tts-server-voice"
+                      type="text"
+                      class="mono"
+                      placeholder="Automática"
+                      [value]="bridge.settings().tts_voice"
+                      (change)="setVoiceSettings({ tts_voice: value($event) })" />
+                  } @else {
+                    <select
+                      id="tts-server-voice"
+                      [disabled]="voice.loading()"
+                      (change)="setVoiceSettings({ tts_voice: value($event) })">
+                      @for (v of voiceOptions(); track v.id) {
+                        <option [value]="v.id" [selected]="v.id === bridge.settings().tts_voice">{{ v.label }}</option>
+                      }
+                    </select>
+                  }
+                  @if (voice.error()) {
+                    <span class="field-hint">{{ voice.error() }}</span>
+                  }
+                </div>
+              </div>
+            } @else {
+              <p class="field-hint" style="margin: 0 0 12px">
+                Usa a chave do Gemini do painel Inteligência Artificial.
+                @if (!hasGeminiKey()) {
+                  Nenhuma chave informada ainda.
+                }
+              </p>
+              <div class="grid-2">
+                <div class="field">
+                  <label class="field-label" for="gemini-tts-model">Modelo</label>
+                  <input
+                    id="gemini-tts-model"
+                    type="text"
+                    class="mono"
+                    [value]="bridge.settings().gemini_tts_model"
+                    (change)="setVoiceSettings({ gemini_tts_model: value($event) })" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="gemini-tts-voice">Voz</label>
+                  @if (voice.useTextInput()) {
+                    <input
+                      id="gemini-tts-voice"
+                      type="text"
+                      class="mono"
+                      [value]="bridge.settings().gemini_tts_voice"
+                      (change)="setVoiceSettings({ gemini_tts_voice: value($event) })" />
+                  } @else {
+                    <select
+                      id="gemini-tts-voice"
+                      [disabled]="voice.loading()"
+                      (change)="setVoiceSettings({ gemini_tts_voice: value($event) })">
+                      @for (v of voiceOptions(); track v.id) {
+                        <option [value]="v.id" [selected]="v.id === bridge.settings().gemini_tts_voice">{{ v.label }}</option>
+                      }
+                    </select>
+                  }
+                  @if (voice.error()) {
+                    <span class="field-hint">{{ voice.error() }}</span>
+                  }
+                </div>
+              </div>
+              @if (bridge.settings().backend !== 'gemini' && !hasGeminiKey()) {
+                <div class="field">
+                  <label class="field-label" for="tts-gemini-api-key">Chave de API Gemini</label>
+                  <div class="input-group">
+                    <input
+                      id="tts-gemini-api-key"
+                      [type]="showKey() ? 'text' : 'password'"
+                      class="mono"
+                      [value]="bridge.settings().gemini_api_key || ''"
+                      (change)="setVoiceSettings({ gemini_api_key: value($event) })" />
+                    <button type="button" class="btn btn-sm" title="Mostrar ou esconder a chave" (click)="showKey.set(!showKey())">
+                      <app-icon [name]="showKey() ? 'eye-off' : 'eye'" [size]="14" />
+                    </button>
+                  </div>
+                </div>
+              }
+            }
+
+            <div class="ai-check">
+              <button type="button" class="btn" [disabled]="voice.testing()" (click)="testVoice()">
+                <app-icon name="refresh" [size]="13" />
+                {{ voice.testing() ? 'Gerando…' : 'Testar voz' }}
+              </button>
+              @if (voice.testResult(); as r) {
+                <span [class.good]="r.ok" [class.bad]="!r.ok">{{ r.message }}</span>
+              } @else if (bridge.settings().tts_backend === 'server') {
+                <span class="field-hint">Carregar um modelo local pode levar até 2 minutos.</span>
+              }
+            </div>
           </section>
 
           <section class="panel">
@@ -384,8 +566,69 @@ export class SettingsViewComponent implements OnInit, OnDestroy {
     { name: 'LM Studio', url: 'http://localhost:1234/v1' },
     { name: 'llama.cpp', url: 'http://localhost:8080/v1' },
   ];
+  readonly targetLanguages = TARGET_LANGUAGES;
+  readonly ttsBackends = [
+    { id: 'gemini', label: 'Gemini' },
+    { id: 'server', label: 'Servidor local' },
+  ];
+  readonly voice: VoiceControl;
+  readonly hasGeminiKey = computed(() => Boolean((this.bridge.settings().gemini_api_key || '').trim()));
+  /** Only what decides the voice list: other settings change all the time (sliders). */
+  private readonly voiceSource = computed(() => {
+    const s = this.bridge.settings();
+    return JSON.stringify([s.target_language, s.tts_backend, s.tts_base_url, s.tts_api_key]);
+  });
+  readonly voiceOptions = computed(() => {
+    const s = this.bridge.settings();
+    const isServer = s.tts_backend === 'server';
+    return buildVoiceOptions(
+      this.voice.voices(),
+      voiceForEngine(s, s.tts_backend),
+      isServer ? 'Automática' : undefined
+    );
+  });
 
-  constructor(public bridge: BridgeService) {}
+  constructor(public bridge: BridgeService, destroyRef: DestroyRef) {
+    this.voice = new VoiceControl(bridge, destroyRef);
+
+    // Reload voices when target language, engine, address or API key changes.
+    effect(() => {
+      this.voiceSource();
+      const { target_language, tts_backend } = untracked(this.bridge.settings);
+      untracked(() => void this.voice.load(target_language, tts_backend));
+    });
+  }
+
+  selectedVideoLanguage(): string {
+    return normalizeVideoLanguage(this.bridge.settings().language) ?? '';
+  }
+
+  languageOptions() {
+    return videoLanguageOptions(this.bridge.settings().language);
+  }
+
+  setVideoLanguage(value: string): void {
+    this.bridge.set({ language: normalizeVideoLanguage(value) });
+  }
+
+  setTargetLanguage(language: string): void {
+    const patch: Partial<Settings> = { target_language: language };
+    if (shouldClearVoiceOnLanguageChange(this.bridge.settings().tts_backend)) {
+      patch.tts_voice = '';
+    }
+    this.setVoiceSettings(patch);
+  }
+
+  /** Changing any TTS setting invalidates the previous voice test result. */
+  setVoiceSettings(patch: Partial<Settings>): void {
+    this.voice.clearTest();
+    this.bridge.set(patch);
+  }
+
+  async testVoice(): Promise<void> {
+    const s = this.bridge.settings();
+    await this.voice.test(s.target_language, s.tts_backend, voiceForEngine(s, s.tts_backend));
+  }
 
   value(event: Event): string {
     return (event.target as HTMLInputElement).value.trim();
@@ -403,6 +646,7 @@ export class SettingsViewComponent implements OnInit, OnDestroy {
   /** A previous test result says nothing about the new values. */
   setAi(patch: Partial<Settings>): void {
     this.check.update((c) => ('openai_model' in patch && c ? { ...c, ok: false, message: 'Teste de novo com este modelo.' } : null));
+    if ('gemini_api_key' in patch) this.voice.clearTest();
     this.bridge.set(patch);
   }
 

@@ -1,10 +1,12 @@
-import { Component, DestroyRef, ElementRef, computed, effect, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, effect, untracked } from '@angular/core';
 import { Sentence, Translation } from '../../core/models/plan.models';
 import { TARGET_LANGUAGES } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { formatClock } from '../../core/utils/time';
+import { buildVoiceOptions } from '../../core/utils/voices';
 import { IconComponent } from '../../shared/components/icon';
 import { SliderComponent } from '../../shared/components/slider';
+import { VoiceControl } from '../../shared/voice-control';
 import { EditorService } from './editor.service';
 import { SentenceStatus, emptyTranslation, sentenceStatus, toOutput } from './plan-ops';
 
@@ -81,11 +83,8 @@ const MUTE_DB = -41;
             } @else {
               <select
                 id="lang-voice"
-                [disabled]="voicesLoading()"
+                [disabled]="voice.loading()"
                 (change)="setVoice(value($event))">
-                @if (!tr().voice) {
-                  <option value="" selected>Voz padrão</option>
-                }
                 @for (v of voiceOptions(); track v.id) {
                   <option [value]="v.id" [selected]="v.id === tr().voice">{{ v.label }}</option>
                 }
@@ -94,13 +93,13 @@ const MUTE_DB = -41;
             <button
               type="button"
               class="btn btn-sm"
-              [disabled]="testingVoice()"
+              [disabled]="voice.testing()"
               (click)="listen()">
-              {{ testingVoice() ? 'Gerando…' : 'Ouvir' }}
+              {{ voice.testing() ? 'Gerando…' : 'Ouvir' }}
             </button>
           </div>
-          @if (voicesError()) {
-            <span class="field-hint">{{ voicesError() }}</span>
+          @if (voice.error()) {
+            <span class="field-hint">{{ voice.error() }}</span>
           }
           @if (testError()) {
             <span class="field-hint lang-error">{{ testError() }}</span>
@@ -202,21 +201,16 @@ export class LanguagePanelComponent {
   readonly languages = TARGET_LANGUAGES;
   readonly muteDb = MUTE_DB;
 
-  readonly voices = signal<{ id: string; label: string }[]>([]);
-  readonly voicesLoading = signal(false);
-  readonly voicesError = signal('');
-  readonly voicesLoaded = signal(false);
-  readonly testingVoice = signal(false);
-  readonly testError = signal('');
-
-  private voiceReq = 0;
-  private sample: HTMLAudioElement | null = null;
+  readonly voice: VoiceControl;
   private destroyed = false;
 
   readonly tr = computed<Translation>(
     () => this.editor.plan()?.translation ?? emptyTranslation(this.bridge.settings().target_language)
   );
   readonly active = computed(() => this.tr().captions || this.tr().audio);
+  // Separate signals: the translation changes with every sentence, these rarely do.
+  readonly dubOn = computed(() => this.tr().audio);
+  readonly language = computed(() => this.tr().language);
   readonly engine = computed(() => this.tr().engine || this.bridge.settings().tts_backend);
   readonly dubForClip = computed(() => {
     const dub = this.editor.dub();
@@ -229,16 +223,13 @@ export class LanguagePanelComponent {
     return this.sentences().find((s) => t >= s.start && t < s.end)?.id ?? '';
   });
 
-  readonly useVoiceInput = computed(
-    () => !this.voicesLoading() && (Boolean(this.voicesError()) || (this.voicesLoaded() && this.voices().length === 0))
+  readonly useVoiceInput = computed(() => this.voice.useTextInput());
+  readonly voiceOptions = computed(() =>
+    buildVoiceOptions(this.voice.voices(), this.tr().voice, !this.tr().voice ? 'Voz padrão' : undefined)
   );
-  readonly voiceOptions = computed(() => {
-    const list = this.voices();
-    const stored = this.tr().voice;
-    if (stored && !list.some((v) => v.id === stored)) {
-      return [{ id: stored, label: stored }, ...list];
-    }
-    return list;
+  readonly testError = computed(() => {
+    const res = this.voice.testResult();
+    return res && !res.ok ? res.message : '';
   });
 
   readonly originalDbValue = computed(() => {
@@ -275,24 +266,21 @@ export class LanguagePanelComponent {
     private host: ElementRef<HTMLElement>,
     destroyRef: DestroyRef
   ) {
+    this.voice = new VoiceControl(bridge, destroyRef);
     destroyRef.onDestroy(() => {
       this.destroyed = true;
-      this.voiceReq++;
-      this.stopSample();
     });
 
     // Reload voices only while this tab is mounted with Dublado on.
     effect(() => {
-      const dubOn = this.tr().audio;
-      const language = this.tr().language;
+      const dubOn = this.dubOn();
+      const language = this.language();
       const engine = this.engine();
       if (!dubOn) {
-        this.voiceReq++;
-        this.voicesLoading.set(false);
-        this.voicesError.set('');
+        this.voice.cancelLoad();
         return;
       }
-      untracked(() => void this.loadVoices(language, engine));
+      untracked(() => void this.voice.load(language, engine));
     });
 
     // Follow playhead unless the user is typing in one of the sentence fields.
@@ -347,58 +335,8 @@ export class LanguagePanelComponent {
   }
 
   async listen(): Promise<void> {
-    if (this.testingVoice()) return;
-    this.testError.set('');
-    this.stopSample();
-    this.editor.playing.set(false);
-    this.testingVoice.set(true);
-    try {
-      const res = await this.bridge.testVoice(this.tr().language, this.engine(), this.tr().voice);
-      if (this.destroyed) return;
-      if (!res.ok) {
-        this.testError.set(res.message || 'Não foi possível gerar a amostra.');
-        return;
-      }
-      if (!res.file) {
-        this.testError.set('Nenhuma amostra foi retornada.');
-        return;
-      }
-      const base = await this.bridge.ensureMediaBaseUrl();
-      if (this.destroyed) return;
-      const audio = new Audio(`${base}/cache/${res.file}`);
-      this.sample = audio;
+    await this.voice.test(this.tr().language, this.engine(), this.tr().voice, () => {
       this.editor.playing.set(false);
-      await audio.play();
-    } catch (err) {
-      if (!this.destroyed) this.testError.set((err as Error).message);
-    } finally {
-      if (!this.destroyed) this.testingVoice.set(false);
-    }
-  }
-
-  private stopSample(): void {
-    if (!this.sample) return;
-    this.sample.pause();
-    this.sample.src = '';
-    this.sample = null;
-  }
-
-  private async loadVoices(language: string, engine: string): Promise<void> {
-    const req = ++this.voiceReq;
-    this.voicesLoading.set(true);
-    this.voicesError.set('');
-    try {
-      const list = await this.bridge.listVoices(language, engine);
-      if (this.destroyed || req !== this.voiceReq) return;
-      this.voices.set(Array.isArray(list) ? list : []);
-      this.voicesLoaded.set(true);
-    } catch (err) {
-      if (this.destroyed || req !== this.voiceReq) return;
-      this.voices.set([]);
-      this.voicesLoaded.set(true);
-      this.voicesError.set((err as Error).message);
-    } finally {
-      if (!this.destroyed && req === this.voiceReq) this.voicesLoading.set(false);
-    }
+    });
   }
 }
