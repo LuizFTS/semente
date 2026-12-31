@@ -1,4 +1,13 @@
-import type { CaptionBlock, Cut, EditPlan, Framing, Keyframe, PlanWarning } from '../../core/models/plan.models';
+import type {
+  CaptionBlock,
+  Cut,
+  EditPlan,
+  Framing,
+  Keyframe,
+  PlanWarning,
+  Sentence,
+  Translation,
+} from '../../core/models/plan.models';
 import type { VideoGrade } from '../../core/models/studio.models';
 
 export const MIN_CUT = 0.1;
@@ -295,4 +304,101 @@ export function gradePreview(g: VideoGrade): { r: string; g: string; b: string; 
       return clamp(v, 0, 1).toFixed(4);
     }).join(' ');
   return { r: table(g.warmth), g: table(0), b: table(-g.warmth), saturation: g.saturation };
+}
+
+// --- Translation and dubbing ------------------------------------------------------------------
+
+const clearAudio = (s: Sentence): Sentence => ({ ...s, audio: '', duration: 0, words: [] });
+
+export function emptyTranslation(language: string): Translation {
+  return {
+    language,
+    captions: false,
+    audio: false,
+    engine: '',
+    voice: '',
+    original_db: null,
+    sentences: [],
+    title: '',
+    description: '',
+    hashtags: [],
+  };
+}
+
+/** Merge a finished translation from the engine into the current one, preserving local choices and edits. */
+export function mergeTranslation(current: Translation, done: Translation): Translation {
+  if (done.language !== current.language) return current;
+  const engine = current.engine || done.engine;
+  const voice = current.voice || done.voice;
+  const wrongVoice = engine !== done.engine || voice !== done.voice;
+
+  const currentById = new Map(current.sentences.map((s) => [s.id, s]));
+  const doneIds = new Set(done.sentences.map((s) => s.id));
+  const sentences: Sentence[] = done.sentences.map((s) => {
+    const local = currentById.get(s.id);
+    // A blank text asked for this automatic translation.
+    if (local?.edited && local.text.trim() && local.text !== s.text) return local;
+    return wrongVoice ? clearAudio(s) : s;
+  });
+  for (const local of current.sentences) {
+    if (local.edited && !doneIds.has(local.id)) sentences.push(local);
+  }
+  sentences.sort((a, b) => a.start - b.start);
+
+  const keepTitle = current.title.trim() !== '';
+  return {
+    language: current.language,
+    captions: current.captions,
+    audio: current.audio,
+    engine,
+    voice,
+    original_db: current.original_db,
+    sentences,
+    title: keepTitle ? current.title : done.title,
+    description: keepTitle ? current.description : done.description,
+    hashtags: keepTitle ? current.hashtags : done.hashtags,
+  };
+}
+
+/** Mark only the matching sentence as edited and clear its audio. Same text returns the same list. */
+export function editSentence(list: Sentence[], id: string, text: string): Sentence[] {
+  const index = list.findIndex((s) => s.id === id);
+  if (index < 0 || list[index].text === text) return list;
+  return list.map((s, i) => (i === index ? { ...clearAudio(s), text, edited: true } : s));
+}
+
+/** Change the dubbing engine and voice, clearing all sentence audio. Same pair returns the same object. */
+export function withVoice(t: Translation, engine: string, voice: string): Translation {
+  if (t.engine === engine && t.voice === voice) return t;
+  return { ...t, engine, voice, sentences: t.sentences.map(clearAudio) };
+}
+
+/** Apply a partial translation change, resetting dependent text or voice fields as needed. */
+export function patchTranslation(current: Translation, patch: Partial<Translation>): Translation {
+  const languageChanged = patch.language !== undefined && patch.language !== current.language;
+  const engine = patch.engine ?? current.engine;
+  const engineChanged = engine !== current.engine;
+  const voice = patch.voice !== undefined ? patch.voice : languageChanged || engineChanged ? '' : current.voice;
+  const base: Translation = languageChanged
+    ? { ...current, ...patch, engine: current.engine, voice: current.voice, sentences: [], title: '', description: '', hashtags: [] }
+    : { ...current, ...patch, engine: current.engine, voice: current.voice };
+  return withVoice(base, engine, voice);
+}
+
+/** Copy language, voice and mode choices to another clip without copying sentences. */
+export function copyTranslation(source: Translation, target: Translation | null | undefined): Translation {
+  const base = target ?? emptyTranslation(source.language);
+  return patchTranslation(base, {
+    language: source.language,
+    engine: source.engine,
+    voice: source.voice,
+    original_db: source.original_db,
+    captions: source.captions,
+    audio: source.audio,
+  });
+}
+
+/** Distance in seconds between the expected dub position and where wall-clock playback should be. */
+export function dubDrift(playedFrom: number, startedAt: number, now: number, expected: number): number {
+  return Math.abs(expected - (playedFrom + (now - startedAt)));
 }

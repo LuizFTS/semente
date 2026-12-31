@@ -1,20 +1,41 @@
 import { Injectable, computed, effect, signal, untracked } from '@angular/core';
-import { CaptionBlock, CaptionWord, Cut, EditPlan, Framing, PlanWarning } from '../../core/models/plan.models';
+import {
+  CaptionBlock,
+  CaptionWord,
+  Cut,
+  EditPlan,
+  Framing,
+  PlanWarning,
+  Sentence,
+  Translation,
+} from '../../core/models/plan.models';
 import { ClipItem, SubtitleStyle, VideoGrade, toClipItem } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import {
   blockStart,
   clipEnd,
   clipStart,
+  copyTranslation,
   cutsDuration,
+  editSentence,
+  emptyTranslation,
   framePosition,
   keepManual,
+  mergeTranslation,
   outgrewFraming,
+  patchTranslation,
   removeRange,
   snap,
   trimEnd,
   trimStart,
 } from './plan-ops';
+
+export interface DubInfo {
+  clip_id: string;
+  sentences: Sentence[];
+  states: Record<string, { state: 'pending' | 'outdated' | 'ready'; speed: number; flag: string }>;
+  file: string;
+}
 
 export interface AssScript {
   ass: string;
@@ -49,6 +70,7 @@ export class EditorService {
   readonly planning = signal<ReadonlySet<string>>(new Set());
   readonly failed = signal<Record<string, string>>({});
   readonly script = signal<AssScript | null>(null);
+  readonly dub = signal<DubInfo | null>(null);
   readonly working = signal('');
 
   readonly clip = computed<ClipItem | null>(
@@ -73,10 +95,16 @@ export class EditorService {
   private readonly pending = new Map<string, Promise<void>>();
   private scriptKey = '';
   private scriptTimer?: ReturnType<typeof setTimeout>;
+  private dubKey = '';
+  private dubTimer?: ReturnType<typeof setTimeout>;
+  private readonly queuedTranslate = new Set<string>();
+  private wasBusy = false;
   private regrouping = false;
   private gesture = 0;
 
   constructor(private bridge: BridgeService) {
+    this.bridge.onTranslated = (clipId, translation) => this.handleTranslated(clipId, translation);
+
     // A new project replaces everything that was open.
     effect(() => {
       this.bridge.projectOpened();
@@ -87,6 +115,10 @@ export class EditorService {
         this.planning.set(new Set());
         this.scriptKey = '';
         this.script.set(null);
+        clearTimeout(this.dubTimer);
+        this.dubKey = '';
+        this.dub.set(null);
+        this.queuedTranslate.clear();
         const first = this.bridge.proposals()[0];
         this.clipId.set(null);
         if (first) this.open(first.id);
@@ -99,11 +131,54 @@ export class EditorService {
       const style = this.style();
       const { width, height } = this.bridge.settings();
       if (!plan) return;
-      const key = JSON.stringify([plan.clip_id, plan.cuts, plan.captions, plan.captions_on, style, width, height]);
+      const key = JSON.stringify([
+        plan.clip_id,
+        plan.cuts,
+        plan.captions,
+        plan.captions_on,
+        plan.translation ?? null,
+        style,
+        width,
+        height,
+      ]);
       if (key === this.scriptKey) return;
       this.scriptKey = key;
       clearTimeout(this.scriptTimer);
       this.scriptTimer = setTimeout(() => void this.loadScript(key), 50);
+    });
+
+    // Sentence states and mixed preview dub track from the engine.
+    effect(() => {
+      const clipId = this.clipId();
+      const plan = this.plan();
+      const dragging = this.dragging();
+      const t = plan?.translation;
+      if (!clipId || !plan || !t || (!t.captions && !t.audio)) {
+        clearTimeout(this.dubTimer);
+        this.dubKey = '';
+        this.dub.set(null);
+        return;
+      }
+      if (dragging) return;
+      const key = JSON.stringify([clipId, plan.cuts, plan.captions, t]);
+      if (key === this.dubKey) return;
+      if (this.dub()?.clip_id !== clipId) this.dub.set(null);
+      this.dubKey = key;
+      clearTimeout(this.dubTimer);
+      this.dubTimer = setTimeout(() => void this.loadDub(clipId, key), 150);
+    });
+
+    // Flush sentence edits queued while another job was running.
+    effect(() => {
+      const busy = this.bridge.busy();
+      untracked(() => {
+        if (this.wasBusy && !busy && this.queuedTranslate.size > 0) {
+          const ids = [...this.queuedTranslate];
+          this.queuedTranslate.clear();
+          void this.translate(ids);
+        }
+        this.wasBusy = busy;
+      });
     });
 
     // "Words per caption" is a style option, but it changes how the captions are grouped.
@@ -118,6 +193,11 @@ export class EditorService {
 
   open(id: string): void {
     if (this.clipId() === id && (this.plan() || this.pending.has(id))) return;
+    if (this.dub()?.clip_id !== id) {
+      clearTimeout(this.dubTimer);
+      this.dubKey = '';
+      this.dub.set(null);
+    }
     this.clipId.set(id);
     this.selectedBlock.set(null);
     this.selection.set(null);
@@ -424,6 +504,82 @@ export class EditorService {
     else this.bridge.setGrade(patch);
   }
 
+  // --- Translation and dubbing ----------------------------------------------------------------
+
+  setTranslation(patch: Partial<Translation>, key = ''): void {
+    this.change((p) => {
+      const current = p.translation ?? emptyTranslation(this.bridge.settings().target_language);
+      return { translation: patchTranslation(current, patch) };
+    }, key);
+  }
+
+  setSentence(id: string, text: string): void {
+    const plan = this.plan();
+    const clipId = this.clipId();
+    const t = plan?.translation;
+    if (!plan || !clipId || !t) return;
+    const dub = this.dub();
+    const base = dub?.clip_id === clipId ? dub.sentences : t.sentences;
+    const next = editSentence(base, id, text);
+    if (next === base) return;
+    this.change({ translation: { ...t, sentences: next } });
+    if (t.audio || !text.trim()) {
+      if (this.bridge.busy()) this.queuedTranslate.add(clipId);
+      else void this.translate([clipId]);
+    }
+  }
+
+  async translate(ids: string[]): Promise<void> {
+    if (this.bridge.busy()) return;
+    const clips = this.bridge.proposals().filter((c) => ids.includes(c.id));
+    if (!clips.length) return;
+    await Promise.all(clips.map((c) => this.pending.get(c.id)).filter(Boolean));
+    if (this.bridge.busy()) return;
+    const items = clips
+      .map((clip) => ({ clip, plan: this.bridge.plans()[clip.id] ?? null }))
+      .filter((item) => {
+        const t = item.plan?.translation;
+        return !!t && (t.captions || t.audio);
+      });
+    if (!items.length) return;
+    await this.bridge.translate(items);
+  }
+
+  applyTranslationToSelected(): void {
+    const source = this.plan()?.translation;
+    const openId = this.clipId();
+    if (!source || !openId) return;
+    const targets = this.bridge.proposals().filter((c) => c.selected && c.id !== openId);
+    if (!targets.length) {
+      this.bridge.pushToast('info', 'Marque outros cortes em Propostas para usar esta tradução neles.');
+      return;
+    }
+    const project = this.bridge.projectId();
+    void (async () => {
+      let count = 0;
+      for (const clip of targets) {
+        if (this.bridge.projectId() !== project) return;
+        await this.ensurePlan(clip.id);
+        if (this.bridge.projectId() !== project) return;
+        const plan = this.bridge.plans()[clip.id];
+        if (!plan) continue;
+        const next = { ...plan, translation: copyTranslation(source, plan.translation), edited: true };
+        this.remember(clip.id, plan, '', false);
+        this.commit(clip.id, next);
+        count++;
+      }
+      if (count > 0) {
+        this.bridge.pushToast('ok', `Tradução aplicada a ${count} corte(s).`);
+      }
+    })();
+  }
+
+  private handleTranslated(clipId: string, done: Translation): void {
+    const plan = this.bridge.plans()[clipId];
+    if (!plan?.translation) return;
+    this.bridge.setPlan(clipId, { ...plan, translation: mergeTranslation(plan.translation, done) });
+  }
+
   // --- Rendering ------------------------------------------------------------------------------
 
   async render(ids: string[]): Promise<void> {
@@ -478,6 +634,23 @@ export class EditorService {
     } catch (err) {
       this.scriptKey = '';
       this.bridge.appendLog(`Prévia das legendas: ${(err as Error).message}`, 'warn');
+    }
+  }
+
+  private async loadDub(clipId: string, key: string): Promise<void> {
+    const plan = this.plan();
+    if (!plan || this.clipId() !== clipId || key !== this.dubKey) return;
+    try {
+      const res = await this.bridge.invoke<Omit<DubInfo, 'clip_id'>>('plan_dub', {
+        plan,
+        settings: this.bridge.settings(),
+      });
+      if (key === this.dubKey && this.clipId() === clipId) {
+        this.dub.set({ clip_id: clipId, ...res });
+      }
+    } catch (err) {
+      if (key === this.dubKey) this.dubKey = '';
+      this.bridge.appendLog(`Prévia da dublagem: ${(err as Error).message}`, 'warn');
     }
   }
 }

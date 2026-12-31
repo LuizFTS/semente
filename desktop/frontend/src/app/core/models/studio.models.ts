@@ -62,6 +62,14 @@ export interface Settings {
   render_engine: string;
   video_encoder: string;
   grade: VideoGrade;
+  target_language: string;
+  tts_backend: string;
+  tts_base_url: string;
+  tts_model: string;
+  tts_api_key: string;
+  tts_voice: string;
+  gemini_tts_model: string;
+  gemini_tts_voice: string;
 }
 
 export interface ClipItem {
@@ -175,6 +183,14 @@ export function defaultSettings(): Settings {
       denoise: true,
       protect_highlights: true,
     },
+    target_language: 'pt-BR',
+    tts_backend: 'gemini',
+    tts_base_url: 'http://127.0.0.1:8085/v1',
+    tts_model: '',
+    tts_api_key: 'none',
+    tts_voice: '',
+    gemini_tts_model: 'gemini-3.8-flash-tts',
+    gemini_tts_voice: 'Charon',
   };
 }
 

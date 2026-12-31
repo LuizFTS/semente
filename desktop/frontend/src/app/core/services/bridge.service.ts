@@ -1,6 +1,6 @@
 import { Injectable, NgZone, signal } from '@angular/core';
 import { ToastItem } from '../../shared/components/toast';
-import { EditPlan, ProjectSummary, VideoInfo } from '../models/plan.models';
+import { EditPlan, ProjectSummary, Translation, VideoInfo } from '../models/plan.models';
 import {
   AppInfo,
   ClipItem,
@@ -55,6 +55,7 @@ declare global {
           DefaultOutputDir(): Promise<string>;
           Analyze(req: unknown): Promise<void>;
           Render(req: unknown): Promise<void>;
+          Translate(req: unknown): Promise<void>;
           UpdateTranscript(edits: Array<{ index: number; text: string }>): Promise<void>;
           Cancel(): Promise<void>;
           PickVideoFile(): Promise<string>;
@@ -115,6 +116,8 @@ export class BridgeService {
   readonly plans = signal<Record<string, EditPlan>>({});
   /** Bumped when a project is ready, so the app can show it. */
   readonly projectOpened = signal(0);
+  /** Plain callback so rapid consecutive `translated` events are never coalesced by a signal. */
+  onTranslated?: (clipId: string, translation: Translation) => void;
   readonly saveState = signal<'saved' | 'saving' | 'error'>('saved');
   readonly analyzedSource = signal('');
   readonly sourcePath = signal('');
@@ -193,6 +196,13 @@ export class BridgeService {
             const { id, path } = evt.data || {};
             this.proposals.update((list) => list.map((c) => (c.id === id ? { ...c, rendered: path || '' } : c)));
           });
+        }),
+        rt.EventsOn('bridge:translated', (raw) => {
+          const evt = (raw || {}) as { data?: { clip_id?: string; translation?: Translation } };
+          const { clip_id, translation } = evt.data || {};
+          if (clip_id && translation) {
+            this.zone.run(() => this.onTranslated?.(clip_id, translation));
+          }
         }),
         rt.EventsOn('bridge:transcript_updated', (raw) => {
           const evt = (raw || {}) as { data?: { count?: number; plans?: Record<string, EditPlan> } };
@@ -325,6 +335,24 @@ export class BridgeService {
 
   testAi(): Promise<AiCheck> {
     return this.invoke<AiCheck>('test_ai', { settings: this.settings() });
+  }
+
+  async listVoices(language: string, engine: string): Promise<{ id: string; label: string }[]> {
+    const r = await this.invoke<{ voices: { id: string; label: string }[] }>('list_voices', {
+      language,
+      engine,
+      settings: this.settings(),
+    });
+    return r.voices;
+  }
+
+  testVoice(language: string, engine: string, voice: string): Promise<{ ok: boolean; message: string; file: string }> {
+    return this.invoke<{ ok: boolean; message: string; file: string }>('test_voice', {
+      language,
+      engine,
+      voice,
+      settings: this.settings(),
+    });
   }
 
   // --- Projects ------------------------------------------------------------------------------
@@ -474,6 +502,13 @@ export class BridgeService {
     await this.flushWork();
     await this.startJob('Preparando renderização...', 'render', () =>
       this.api!.Render({ items, output_dir: this.outputDir(), settings: this.settings() })
+    );
+  }
+
+  async translate(items: RenderItem[]): Promise<void> {
+    await this.flushWork();
+    await this.startJob('Traduzindo...', 'translate', () =>
+      this.api!.Translate({ items, settings: this.settings() })
     );
   }
 

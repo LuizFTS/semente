@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CaptionBlock, Framing } from '../../core/models/plan.models';
+import type { CaptionBlock, Framing, Sentence, Translation } from '../../core/models/plan.models';
 import {
   blocksInClip,
+  copyTranslation,
   cropBox,
   cutsDuration,
+  dubDrift,
+  editSentence,
+  emptyTranslation,
   framePosition,
   gradePreview,
   keepManual,
+  mergeTranslation,
   mergeWithNext,
   moveBlock,
   nextPlayable,
   outgrewFraming,
+  patchTranslation,
   placeFrame,
   removeRange,
   resizeBlock,
@@ -21,6 +27,7 @@ import {
   toOutput,
   trimEnd,
   trimStart,
+  withVoice,
 } from './plan-ops.ts';
 
 const cuts = [
@@ -141,4 +148,224 @@ test('a longer clip gets new automatic framing without losing manual positions',
   const kept = keepManual(auto, base);
   assert.deepEqual(kept.keyframes.map((k) => [k.t, k.origin]), [[5, 'auto'], [12, 'manual'], [43, 'auto']]);
   assert.deepEqual([kept.zoom, kept.dynamic_zoom], [1.5, false]);
+});
+
+const sentence = (over: Partial<Sentence> = {}): Sentence => ({
+  id: 's1',
+  start: 1,
+  end: 3,
+  source: 'Hello world',
+  text: 'Olá mundo',
+  translated_from: 'Hello world',
+  edited: false,
+  shortened: 0,
+  audio: 's1.wav',
+  duration: 1.8,
+  words: [{ t0: 0, t1: 0.5, text: 'Olá' }],
+  ...over,
+});
+
+const translation = (over: Partial<Translation> = {}): Translation => ({
+  language: 'pt-BR',
+  captions: false,
+  audio: false,
+  engine: '',
+  voice: '',
+  original_db: null,
+  sentences: [],
+  title: '',
+  description: '',
+  hashtags: [],
+  ...over,
+});
+
+test('mergeTranslation keeps user choices and edited sentences, takes the rest from done', () => {
+  const current = translation({
+    captions: true,
+    audio: false,
+    engine: 'gemini',
+    voice: 'Kore',
+    original_db: null,
+    title: 'Meu título',
+    description: 'Minha desc',
+    hashtags: ['#fe'],
+    sentences: [
+      sentence({ id: 's1', start: 1, text: 'Editada', edited: true, audio: 'old1.wav', duration: 1.2 }),
+      sentence({ id: 's2', start: 4, text: 'Mesmo texto', edited: true, audio: 'old2.wav' }),
+      sentence({ id: 'extra', start: 2.5, text: 'Só local', edited: true, audio: 'extra.wav' }),
+    ],
+  });
+  const done = translation({
+    captions: false,
+    audio: true,
+    engine: 'gemini',
+    voice: 'Charon',
+    original_db: -12,
+    title: 'Título IA',
+    description: 'Desc IA',
+    hashtags: ['#ia'],
+    sentences: [
+      sentence({ id: 's1', start: 1, text: 'Do servidor', audio: 'd1.wav' }),
+      sentence({ id: 's2', start: 4, text: 'Mesmo texto', audio: 'd2.wav', duration: 2.0 }),
+      sentence({ id: 's3', start: 6, text: 'Nova', audio: 'd3.wav', duration: 1.5 }),
+    ],
+  });
+
+  const merged = mergeTranslation(current, done);
+  assert.equal(merged.captions, true);
+  assert.equal(merged.audio, false);
+  assert.equal(merged.original_db, null);
+  assert.equal(merged.engine, 'gemini');
+  assert.equal(merged.voice, 'Kore');
+  assert.equal(merged.title, 'Meu título');
+  assert.equal(merged.description, 'Minha desc');
+  assert.deepEqual(merged.hashtags, ['#fe']);
+  assert.deepEqual(
+    merged.sentences.map((s) => s.id),
+    ['s1', 'extra', 's2', 's3']
+  );
+  // Edited sentence with different text stays as it is in current (keeps its own audio).
+  assert.equal(merged.sentences[0].text, 'Editada');
+  assert.equal(merged.sentences[0].audio, 'old1.wav');
+  // Current edited sentence missing from done is kept in start order.
+  assert.equal(merged.sentences[1].id, 'extra');
+  assert.equal(merged.sentences[1].audio, 'extra.wav');
+  // Resulting voice (Kore) differs from done (Charon): audio from done is cleared.
+  assert.equal(merged.sentences[2].audio, '');
+  assert.equal(merged.sentences[2].duration, 0);
+  assert.deepEqual(merged.sentences[2].words, []);
+  assert.equal(merged.sentences[3].audio, '');
+  assert.equal(merged.sentences[3].duration, 0);
+  assert.deepEqual(merged.sentences[3].words, []);
+
+  // Different language returns current unchanged.
+  assert.equal(mergeTranslation(current, { ...done, language: 'en' }), current);
+
+  // Empty engine/voice/title fall back to done and keep done's audio when voice matches.
+  const blank = translation({ original_db: -6, title: '   ' });
+  const filled = mergeTranslation(blank, done);
+  assert.equal(filled.engine, 'gemini');
+  assert.equal(filled.voice, 'Charon');
+  assert.equal(filled.original_db, -6);
+  assert.equal(filled.title, 'Título IA');
+  assert.equal(filled.description, 'Desc IA');
+  assert.deepEqual(filled.hashtags, ['#ia']);
+  assert.equal(filled.sentences[0].audio, 'd1.wav');
+});
+
+test('a cleared sentence takes the new automatic translation', () => {
+  const current = translation({ sentences: editSentence([sentence()], 's1', '') });
+  assert.equal(mergeTranslation(current, translation({ sentences: [sentence({ text: 'De novo' })] })).sentences[0].text, 'De novo');
+});
+
+test('editSentence marks only the changed sentence and clears its audio', () => {
+  const list = [sentence({ id: 'a' }), sentence({ id: 'b', audio: 'b.wav' })];
+  assert.equal(editSentence(list, 'a', 'Olá mundo'), list);
+  assert.equal(editSentence(list, 'missing', 'x'), list);
+  const edited = editSentence(list, 'a', 'Novo texto');
+  assert.equal(edited[0].text, 'Novo texto');
+  assert.equal(edited[0].edited, true);
+  assert.equal(edited[0].audio, '');
+  assert.equal(edited[0].duration, 0);
+  assert.deepEqual(edited[0].words, []);
+  assert.equal(edited[1], list[1]);
+});
+
+test('withVoice clears all audio and returns same object when unchanged', () => {
+  const t = translation({ engine: 'gemini', voice: 'Charon', sentences: [sentence({ id: 'a' }), sentence({ id: 'b' })] });
+  assert.equal(withVoice(t, 'gemini', 'Charon'), t);
+  const changed = withVoice(t, 'server', 'v1');
+  assert.equal(changed.engine, 'server');
+  assert.equal(changed.voice, 'v1');
+  assert.ok(changed.sentences.every((s) => s.audio === '' && s.duration === 0 && s.words.length === 0));
+});
+
+test('dubDrift computes expected drift', () => {
+  assert.ok(Math.abs(dubDrift(2, 10, 11.5, 3.6) - 0.1) < 1e-9);
+});
+
+test('patchTranslation clears text on language change and voice on engine change', () => {
+  const t = translation({
+    language: 'pt-BR',
+    engine: 'server',
+    voice: 'br-1',
+    captions: true,
+    title: 'Título',
+    description: 'Desc',
+    hashtags: ['#a'],
+    sentences: [sentence()],
+  });
+  const langChanged = patchTranslation(t, { language: 'en' });
+  assert.equal(langChanged.language, 'en');
+  assert.equal(langChanged.engine, 'server');
+  assert.equal(langChanged.voice, '');
+  assert.deepEqual(langChanged.sentences, []);
+  assert.equal(langChanged.title, '');
+  assert.equal(langChanged.description, '');
+  assert.deepEqual(langChanged.hashtags, []);
+
+  const engChanged = patchTranslation(t, { engine: 'gemini' });
+  assert.equal(engChanged.engine, 'gemini');
+  assert.equal(engChanged.voice, '');
+  assert.equal(engChanged.sentences[0].audio, '');
+  assert.equal(engChanged.title, 'Título');
+
+  const engWithVoice = patchTranslation(t, { engine: 'gemini', voice: 'Charon' });
+  assert.equal(engWithVoice.engine, 'gemini');
+  assert.equal(engWithVoice.voice, 'Charon');
+  assert.equal(engWithVoice.sentences[0].audio, '');
+});
+
+test('copyTranslation copies choices without sentences and respects language match', () => {
+  const source = translation({
+    language: 'pt-BR',
+    captions: true,
+    audio: true,
+    engine: 'gemini',
+    voice: 'Kore',
+    original_db: -10,
+    sentences: [sentence({ id: 'src' })],
+  });
+  const fromEmpty = copyTranslation(source, null);
+  assert.deepEqual(fromEmpty, { ...source, sentences: [] });
+
+  const sameLang = translation({
+    language: 'pt-BR',
+    engine: 'gemini',
+    voice: 'Charon',
+    title: 'Keep title',
+    sentences: [sentence({ id: 'dst', audio: 'dst.wav' })],
+  });
+  const copiedSame = copyTranslation(source, sameLang);
+  assert.equal(copiedSame.title, 'Keep title');
+  assert.equal(copiedSame.captions, true);
+  assert.equal(copiedSame.audio, true);
+  assert.equal(copiedSame.original_db, -10);
+  assert.equal(copiedSame.voice, 'Kore');
+  assert.equal(copiedSame.sentences[0].id, 'dst');
+  assert.equal(copiedSame.sentences[0].audio, '');
+
+  const diffLang = translation({
+    language: 'en',
+    title: 'Old EN',
+    sentences: [sentence({ id: 'en1' })],
+  });
+  const copiedDiff = copyTranslation(source, diffLang);
+  assert.equal(copiedDiff.language, 'pt-BR');
+  assert.equal(copiedDiff.title, '');
+  assert.deepEqual(copiedDiff.sentences, []);
+  assert.equal(copiedDiff.voice, 'Kore');
+
+  assert.deepEqual(emptyTranslation('es'), {
+    language: 'es',
+    captions: false,
+    audio: false,
+    engine: '',
+    voice: '',
+    original_db: null,
+    sentences: [],
+    title: '',
+    description: '',
+    hashtags: [],
+  });
 });
