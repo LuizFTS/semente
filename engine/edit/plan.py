@@ -92,6 +92,26 @@ class Sentence:
     audio: str = ""
     duration: float = 0.0  # natural length in seconds
     words: list[CaptionWord] = field(default_factory=list)  # relative to the start of the audio
+    # Where the original words are. Differs from start/end when the user moved the sentence.
+    spoken_start: float = 0.0
+    spoken_end: float = 0.0  # 0 = saved before this existed: same as start/end
+
+
+@dataclass
+class SentenceBreak:
+    """The user split or joined sentences at this moment of the video (start of the second one)."""
+
+    at: float
+    split: bool  # False = join
+
+
+@dataclass
+class SentenceTiming:
+    """The user moved the sentence whose original words begin at ``at``."""
+
+    at: float
+    start: float
+    end: float
 
 
 @dataclass
@@ -103,6 +123,8 @@ class Translation:
     voice: str = ""
     original_db: float | None = None  # None = muted
     sentences: list[Sentence] = field(default_factory=list)
+    breaks: list[SentenceBreak] = field(default_factory=list)  # the last one at a place wins
+    timings: list[SentenceTiming] = field(default_factory=list)  # same
     title: str = ""
     description: str = ""
     hashtags: list[str] = field(default_factory=list)
@@ -251,6 +273,8 @@ def _translation_from_dict(raw: Any) -> Translation | None:
                 audio=str(s.get("audio") or ""),
                 duration=_num(s.get("duration"), 0.0, 0.0),
                 words=words,
+                spoken_start=_num(s.get("spoken_start"), 0.0, 0.0),
+                spoken_end=_num(s.get("spoken_end"), 0.0, 0.0),
             )
         )
     return Translation(
@@ -261,6 +285,13 @@ def _translation_from_dict(raw: Any) -> Translation | None:
         voice=str(raw.get("voice") or ""),
         original_db=None if raw_db is None else _num(raw_db, 0.0, -40.0, 0.0),
         sentences=sentences,
+        breaks=[
+            SentenceBreak(_num(b.get("at"), 0.0, 0.0), bool(b.get("split"))) for b in raw.get("breaks") or []
+        ],
+        timings=[
+            SentenceTiming(_num(t.get("at"), 0.0, 0.0), _num(t.get("start"), 0.0, 0.0), _num(t.get("end"), 0.0, 0.0))
+            for t in raw.get("timings") or []
+        ],
         title=str(raw.get("title") or ""),
         description=str(raw.get("description") or ""),
         hashtags=[str(h) for h in raw.get("hashtags") or []],

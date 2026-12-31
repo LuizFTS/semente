@@ -9,7 +9,7 @@ import {
   Sentence,
   Translation,
 } from '../../core/models/plan.models';
-import { ClipItem, SubtitleStyle, VideoGrade, toClipItem } from '../../core/models/studio.models';
+import { ClipItem, SubtitleStyle, VideoGrade, newId, toClipItem } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import {
   blockStart,
@@ -20,13 +20,18 @@ import {
   editSentence,
   emptyTranslation,
   framePosition,
+  joinSentence,
   keepFinished,
   keepManual,
+  latestTexts,
   mergeTranslation,
+  moveSentence,
   outgrewFraming,
   patchTranslation,
   removeRange,
+  sentenceWords,
   snap,
+  splitSentence,
   trimEnd,
   trimStart,
 } from './plan-ops';
@@ -524,7 +529,7 @@ export class EditorService {
     const t = plan?.translation;
     if (!plan || !clipId || !t) return;
     const dub = this.dub();
-    const base = dub?.clip_id === clipId ? dub.sentences : t.sentences;
+    const base = dub?.clip_id === clipId ? latestTexts(dub.sentences, t) : t.sentences;
     const next = editSentence(base, id, text);
     if (next === base) return;
     this.change({ translation: { ...t, sentences: next } });
@@ -532,6 +537,64 @@ export class EditorService {
       if (this.bridge.busy()) this.queuedTranslate.add(clipId);
       else void this.translate([clipId]);
     }
+  }
+
+  /** Split a sentence before one of its original words. */
+  splitSentence(s: Sentence, index: number): void {
+    this.reshape((t, list, plan) => splitSentence(t, list, s.id, sentenceWords(plan, s), index, newId));
+  }
+
+  joinSentence(s: Sentence): void {
+    this.reshape((t, list) => joinSentence(t, list, s.id, newId));
+  }
+
+  /** Sentences of the open clip, as the engine sees them once it answered. */
+  sentenceList(): Sentence[] {
+    const dub = this.dub();
+    const t = this.plan()?.translation;
+    if (!t) return [];
+    return dub && dub.clip_id === this.clipId() ? latestTexts(dub.sentences, t) : t.sentences;
+  }
+
+  /** Change when a sentence is shown and spoken. `list` is how it was when the drag began. */
+  moveSentence(list: Sentence[], id: string, part: 'move' | 'start' | 'end', value: number): void {
+    const plan = this.plan();
+    if (!plan?.translation) return;
+    const translation = moveSentence(plan.translation, list, id, part, value, plan.cuts);
+    this.change({ translation });
+    const dub = this.dub();
+    if (dub?.clip_id === this.clipId()) this.dub.set({ ...dub, sentences: translation.sentences });
+  }
+
+  selectSentence(s: Sentence): void {
+    if (this.plan()?.translation?.captions) this.selectedBlock.set(s.id);
+    this.seek(s.start + 0.02);
+  }
+
+  private reshape(edit: (t: Translation, list: Sentence[], plan: EditPlan) => Translation): void {
+    const plan = this.plan();
+    const clipId = this.clipId();
+    const t = plan?.translation;
+    const dub = this.dub();
+    if (!plan || !clipId || !t || dub?.clip_id !== clipId) return;
+    const next = edit(t, latestTexts(dub.sentences, t), plan);
+    if (next === t) return;
+    this.change({ translation: next });
+    // The list comes from the engine, which takes a moment: show the change now.
+    this.dub.set({
+      ...dub,
+      sentences: next.sentences,
+      states: {
+        ...dub.states,
+        ...Object.fromEntries(
+          next.sentences
+            .filter((s) => !dub.states[s.id])
+            .map((s) => [s.id, { state: s.text ? ('ready' as const) : ('pending' as const), speed: 1, flag: '' }])
+        ),
+      },
+    });
+    if (this.bridge.busy()) this.queuedTranslate.add(clipId);
+    else if (t.audio && dub.sentences.some((s) => s.audio)) void this.translate([clipId]);
   }
 
   async translate(ids: string[]): Promise<void> {

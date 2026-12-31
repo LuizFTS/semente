@@ -4,7 +4,7 @@ import { BridgeService } from '../../core/services/bridge.service';
 import { formatClock } from '../../core/utils/time';
 import { IconComponent } from '../../shared/components/icon';
 import { EditorService } from './editor.service';
-import { blockEnd, blockStart, blockText, clamp, clipEnd, clipStart, moveBlock, resizeBlock, restoreGap, snap } from './plan-ops';
+import { blockEnd, blockStart, blockText, clamp, clipEnd, clipStart, moveBlock, resizeBlock, restoreGap, sentenceBlocks, snap } from './plan-ops';
 
 /** Seconds shown on each side of the clip, so there is room to extend it. */
 const MARGIN = 8;
@@ -81,11 +81,13 @@ const MAX_TIMELINE_ZOOM = 12;
                 [class.off]="b.hidden || !plan.captions_on"
                 [style.left.%]="pct(from(b))"
                 [style.width.%]="pct(to(b)) - pct(from(b))"
-                [title]="text(b)"
+                [title]="text(b) + (voiced() ? ' (a duração segue a voz)' : '')"
                 (pointerdown)="dragBlock($event, b, 'move')">
                 <i class="l" (pointerdown)="dragBlock($event, b, 'start')"></i>
                 <span>{{ text(b) }}</span>
-                <i class="r" (pointerdown)="dragBlock($event, b, 'end')"></i>
+                @if (!voiced()) {
+                  <i class="r" (pointerdown)="dragBlock($event, b, 'end')"></i>
+                }
               </div>
             }
           </div>
@@ -131,9 +133,13 @@ export class TimelineComponent {
     const cuts = this.editor.plan()?.cuts ?? [];
     return cuts.slice(0, -1).map((c, index) => ({ index, start: c.end, end: cuts[index + 1].start }));
   });
+  /** With translated captions, the blocks are the translated sentences. */
+  readonly translated = computed(() => !!this.editor.plan()?.translation?.captions);
+  readonly voiced = computed(() => this.translated() && !!this.editor.plan()?.translation?.audio);
   readonly blocks = computed(() => {
     const { from, to } = this.range();
-    return (this.editor.plan()?.captions ?? []).filter((b) => blockEnd(b) > from && blockStart(b) < to);
+    const list = this.translated() ? sentenceBlocks(this.editor.sentenceList()) : (this.editor.plan()?.captions ?? []);
+    return list.filter((b) => blockEnd(b) > from && blockStart(b) < to);
   });
   readonly waveTransform = computed(() => {
     const { from, to } = this.range();
@@ -299,15 +305,21 @@ export class TimelineComponent {
 
   dragBlock(event: PointerEvent, block: CaptionBlock, part: 'move' | 'start' | 'end'): void {
     const original = this.editor.plan()!.captions;
+    const sentences = this.translated() ? this.editor.sentenceList() : null;
     const grabbed = this.timeAt(event.clientX);
     this.editor.playing.set(false);
     this.editor.startDrag();
     this.follow(
       event,
-      (t) =>
+      (t) => {
+        if (sentences) {
+          this.editor.moveSentence(sentences, block.id, part, part === 'move' ? t - grabbed : t);
+          return;
+        }
         this.editor.changeBlocks(() =>
           part === 'move' ? moveBlock(original, block.id, t - grabbed) : resizeBlock(original, block.id, part, t)
-        ),
+        );
+      },
       (moved) => {
         this.editor.endDrag();
         if (!moved) this.editor.selectBlock(block);

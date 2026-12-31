@@ -1,5 +1,5 @@
-import { Component, DestroyRef, ElementRef, computed, effect, untracked } from '@angular/core';
-import { Sentence, Translation } from '../../core/models/plan.models';
+import { Component, DestroyRef, ElementRef, computed, effect, signal, untracked } from '@angular/core';
+import { CaptionWord, Sentence, Translation } from '../../core/models/plan.models';
 import { TARGET_LANGUAGES } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { formatClock } from '../../core/utils/time';
@@ -8,7 +8,7 @@ import { IconComponent } from '../../shared/components/icon';
 import { SliderComponent } from '../../shared/components/slider';
 import { VoiceControl } from '../../shared/voice-control';
 import { EditorService } from './editor.service';
-import { SentenceStatus, emptyTranslation, sentenceStatus, toOutput } from './plan-ops';
+import { SentenceStatus, emptyTranslation, sentenceStatus, sentenceWords, toOutput } from './plan-ops';
 
 const MUTE_DB = -41;
 
@@ -160,19 +160,39 @@ const MUTE_DB = -41;
                     type="button"
                     class="cap-time tabular"
                     title="Ir para esta frase"
-                    (click)="editor.seek(s.start)">
+                    (click)="editor.selectSentence(s)">
                     {{ clock }}
                   </button>
-                  <span class="lang-source">{{ s.source }}</span>
+                  @if (splitting() === s.id) {
+                    <span class="lang-source">
+                      @for (w of wordsOf(s); track $index) {
+                        @if ($first) {
+                          {{ w.text }}
+                        } @else {
+                          <button
+                            type="button"
+                            class="lang-word"
+                            [title]="'Começar a segunda frase em “' + w.text + '”'"
+                            (click)="split(s, $index)">{{ w.text }}</button>
+                        }
+                      }
+                    </span>
+                  } @else {
+                    <span class="lang-source">{{ s.source }}</span>
+                  }
                 </div>
                 <textarea
                   rows="1"
                   class="lang-text selectable"
                   [value]="s.text"
                   [attr.aria-label]="'Tradução da frase em ' + clock"
+                  (focus)="editor.selectSentence(s)"
                   (input)="grow($any($event.target))"
                   (keydown.enter)="$event.preventDefault(); $any($event.target).blur()"
                   (change)="editor.setSentence(s.id, $any($event.target).value)"></textarea>
+                @if (splitting() === s.id) {
+                  <p class="field-hint lang-split-hint">Clique, no original acima, na palavra em que começa a segunda frase.</p>
+                }
                 <div class="lang-status-row">
                   <span class="lang-status" [class.problem]="st.problem">
                     @if (st.problem) {
@@ -188,6 +208,18 @@ const MUTE_DB = -41;
                       Traduzir de novo
                     </button>
                   }
+                  <span class="lang-tools">
+                    @if (splitting() === s.id) {
+                      <button type="button" class="link" (click)="splitting.set('')">Cancelar</button>
+                    } @else {
+                      @if (wordsOf(s).length > 1) {
+                        <button type="button" class="link" (click)="splitting.set(s.id)">Dividir</button>
+                      }
+                      @if (!$last) {
+                        <button type="button" class="link" (click)="editor.joinSentence(s)">Juntar com a próxima</button>
+                      }
+                    }
+                  </span>
                 </div>
               </div>
             }
@@ -202,6 +234,8 @@ export class LanguagePanelComponent {
   readonly muteDb = MUTE_DB;
 
   readonly voice: VoiceControl;
+  /** Sentence waiting for the word where its second part begins. */
+  readonly splitting = signal('');
   private destroyed = false;
 
   readonly tr = computed<Translation>(
@@ -310,6 +344,16 @@ export class LanguagePanelComponent {
 
   statusOf(s: Sentence): SentenceStatus {
     return sentenceStatus(s, this.dubForClip()?.states[s.id], this.tr().audio);
+  }
+
+  wordsOf(s: Sentence): CaptionWord[] {
+    const plan = this.editor.plan();
+    return plan ? sentenceWords(plan, s) : [];
+  }
+
+  split(s: Sentence, index: number): void {
+    this.splitting.set('');
+    this.editor.splitSentence(s, index);
   }
 
   value(event: Event): string {

@@ -50,6 +50,22 @@ export interface Sentence {
   duration: number;
   /** Relative to the start of the audio. */
   words: CaptionWord[];
+  /** Where the original words are: differs from start/end when the user moved the sentence. */
+  spoken_start?: number;
+  spoken_end?: number;
+}
+
+/** The user split or joined sentences at this moment of the video (start of the second one). */
+export interface SentenceBreak {
+  at: number;
+  split: boolean;
+}
+
+/** The user moved the sentence whose original words begin at `at`. */
+export interface SentenceTiming {
+  at: number;
+  start: number;
+  end: number;
 }
 
 export interface Translation {
@@ -61,6 +77,9 @@ export interface Translation {
   /** null = muted. */
   original_db: number | null;
   sentences: Sentence[];
+  /** Missing in projects saved before it existed. The last one at a place wins. */
+  breaks?: SentenceBreak[];
+  timings?: SentenceTiming[];
   title: string;
   description: string;
   hashtags: string[];

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from engine.ai import heuristic
-from engine.edit.plan import CaptionWord, EditPlan, Sentence, TimeMap
+from engine.edit.plan import CaptionWord, EditPlan, Sentence, SentenceBreak, SentenceTiming, TimeMap
 from engine.render.captions import Word
 
 MIN_DURATION = 1.5
 MAX_DURATION = 12.0
 MAX_JOIN_GAP = 0.6
 MIN_SPLIT_WORDS = 3
+MIN_SHOWN = 0.05
 
 
 def state(s: Sentence) -> str:
@@ -86,13 +89,53 @@ def _split_long(words: list[Word]) -> list[list[Word]]:
     return _split_long(words[:cut]) + _split_long(words[cut:])
 
 
+def _apply_breaks(groups: list[list[Word]], breaks: list[SentenceBreak]) -> list[list[Word]]:
+    """Apply the user's splits and joins over the automatic sentences.
+
+    Each one acts between the last word starting before it and the next word, so it still
+    works when the words around it are removed from the clip.
+    """
+    words = [w for group in groups for w in group]
+    starts, count = {0}, 0
+    for group in groups:
+        starts.add(count)
+        count += len(group)
+    for b in breaks:
+        k = next((i for i, w in enumerate(words) if w.start >= b.at - 0.001), 0)
+        if k == 0:  # before the first word or after the last one
+            continue
+        if b.split:
+            starts.add(k)
+        else:
+            starts.discard(k)
+    edges = [*sorted(starts), len(words)]
+    return [words[a:b] for a, b in zip(edges, edges[1:], strict=False)]
+
+
+def _apply_timings(fresh: list[Sentence], groups: list[list[Word]], timings: list[SentenceTiming]) -> None:
+    """Move the sentences the user moved. The marks follow the same rule as the breaks."""
+    for t in timings:
+        if t.end - t.start < MIN_SHOWN:
+            continue
+        first = next((w for group in groups for w in group if w.start >= t.at - 0.001), None)
+        for cur, group in zip(fresh, groups, strict=True):
+            if group[0] is first:
+                cur.start, cur.end = t.start, t.end
+
+
+def _spoken(s: Sentence) -> tuple[float, float]:
+    return (s.spoken_start, s.spoken_end) if s.spoken_end > 0 else (s.start, s.end)
+
+
 def _match(old: list[Sentence], new: list[Sentence]) -> dict[int, Sentence]:
     """Match each old sentence to the new one with the largest overlap (> half of the shorter)."""
     pairs: list[tuple[float, int, int]] = []
     for oi, prev in enumerate(old):
+        a0, a1 = _spoken(prev)
         for ni, cur in enumerate(new):
-            overlap = min(prev.end, cur.end) - max(prev.start, cur.start)
-            shorter = min(prev.end - prev.start, cur.end - cur.start)
+            b0, b1 = _spoken(cur)
+            overlap = min(a1, b1) - max(a0, b0)
+            shorter = min(a1 - a0, b1 - b0)
             if shorter > 0 and overlap > shorter / 2:
                 pairs.append((overlap, oi, ni))
     pairs.sort(key=lambda p: p[0], reverse=True)
@@ -119,6 +162,8 @@ def sync_sentences(plan: EditPlan) -> list[Sentence]:
     raw_groups = [s.words for s in heuristic.split_sentences([segment])]
     joined = _join_short(raw_groups)
     groups = [part for group in joined for part in _split_long(group)]
+    if plan.translation:
+        groups = _apply_breaks(groups, plan.translation.breaks)
 
     fresh = [
         Sentence(
@@ -126,9 +171,13 @@ def sync_sentences(plan: EditPlan) -> list[Sentence]:
             start=group[0].start,
             end=group[-1].end,
             source=" ".join(w.text for w in group),
+            spoken_start=group[0].start,
+            spoken_end=group[-1].end,
         )
         for group in groups
     ]
+    if plan.translation:
+        _apply_timings(fresh, groups, plan.translation.timings)
     old = plan.translation.sentences if plan.translation else []
     matched = _match(old, fresh)
     used_ids = {prev.id for prev in matched.values()}
@@ -142,7 +191,7 @@ def sync_sentences(plan: EditPlan) -> list[Sentence]:
                 sid = f"{cur.id}-{suffix}"
                 suffix += 1
             used_ids.add(sid)
-            out.append(Sentence(id=sid, start=cur.start, end=cur.end, source=cur.source))
+            out.append(replace(cur, id=sid))
         else:
             out.append(
                 Sentence(
@@ -157,6 +206,8 @@ def sync_sentences(plan: EditPlan) -> list[Sentence]:
                     audio=prev.audio,
                     duration=prev.duration,
                     words=[CaptionWord(w.t0, w.t1, w.text) for w in prev.words],
+                    spoken_start=cur.spoken_start,
+                    spoken_end=cur.spoken_end,
                 )
             )
     return out

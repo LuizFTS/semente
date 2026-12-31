@@ -11,11 +11,14 @@ import {
   emptyTranslation,
   framePosition,
   gradePreview,
+  joinSentence,
   keepFinished,
   keepManual,
+  latestTexts,
   mergeTranslation,
   mergeWithNext,
   moveBlock,
+  moveSentence,
   nextPlayable,
   outgrewFraming,
   patchTranslation,
@@ -23,9 +26,13 @@ import {
   removeRange,
   resizeBlock,
   restoreGap,
+  sentenceBlocks,
   sentenceStatus,
+  sentenceWords,
   snap,
   splitBlock,
+  splitSentence,
+  splitText,
   toOutput,
   trimEnd,
   trimStart,
@@ -343,7 +350,7 @@ test('copyTranslation copies choices without sentences and respects language mat
     sentences: [sentence({ id: 'src' })],
   });
   const fromEmpty = copyTranslation(source, null);
-  assert.deepEqual(fromEmpty, { ...source, sentences: [] });
+  assert.deepEqual(fromEmpty, { ...source, sentences: [], breaks: [], timings: [] });
 
   const sameLang = translation({
     language: 'pt-BR',
@@ -380,6 +387,8 @@ test('copyTranslation copies choices without sentences and respects language mat
     voice: '',
     original_db: null,
     sentences: [],
+    breaks: [],
+    timings: [],
     title: '',
     description: '',
     hashtags: [],
@@ -459,4 +468,110 @@ test('sentenceStatus follows first-match priority and audio flag rules', () => {
     sentenceStatus(sentence(), { state: 'ready', speed: 1.2, flag: 'late' }, false),
     { label: 'ok', problem: false }
   );
+});
+
+const spoken = [
+  block('a', ['And', 0, 0.3], ['I', 0.3, 0.5], ['tell', 0.5, 0.8], ['you,', 0.8, 1.2]),
+  block('b', ['God', 1.4, 1.8], ['is', 1.8, 2], ['love.', 2, 2.6], ['Amen.', 3, 3.5]),
+];
+const speech = { cuts: [{ start: 0, end: 5 }], captions: spoken };
+const whole = sentence({
+  id: 'w', start: 0, end: 2.6, source: 'And I tell you, God is love.', translated_from: 'And I tell you, God is love.',
+  text: 'E eu digo a vocês: Deus é amor.',
+});
+const ids = (): (() => string) => {
+  let n = 0;
+  return () => `n${++n}`;
+};
+
+test('a translated text is split at its line break or near the end of a phrase', () => {
+  assert.deepEqual(splitText('E eu digo:\n\n Deus é  amor.', 0.9), ['E eu digo:', 'Deus é amor.']);
+  assert.deepEqual(splitText('E eu digo a vocês: Deus é amor.', 0.5), ['E eu digo a vocês:', 'Deus é amor.']);
+  assert.deepEqual(splitText('um dois três quatro', 0.4), ['um dois', 'três quatro']);
+  assert.deepEqual(splitText('Amém', 0.5), ['Amém', '']);
+  assert.deepEqual(splitText('', 0.5), ['', '']);
+});
+
+test('sentence words leave out other sentences and removed words', () => {
+  assert.deepEqual(sentenceWords(speech, whole).map((w) => w.text), ['And', 'I', 'tell', 'you,', 'God', 'is', 'love.']);
+  const cut = { ...speech, cuts: [{ start: 0, end: 0.8 }, { start: 1.8, end: 5 }] };
+  assert.deepEqual(sentenceWords(cut, whole).map((w) => w.text), ['And', 'I', 'tell', 'is', 'love.']);
+});
+
+test('splitting and joining a sentence keeps its translation', () => {
+  const t = translation({ captions: true, sentences: [whole] });
+  const split = splitSentence(t, t.sentences, 'w', sentenceWords(speech, whole), 4, ids());
+  assert.deepEqual(
+    split.sentences.map((s) => [s.id, s.source, s.text, s.start, s.end, s.audio, s.translated_from === s.source]),
+    [
+      ['n1', 'And I tell you,', 'E eu digo a vocês:', 0, 1.2, '', true],
+      ['n2', 'God is love.', 'Deus é amor.', 1.4, 2.6, '', true],
+    ]
+  );
+  assert.deepEqual(split.breaks, [{ at: 1.4, split: true }]);
+  const joined = joinSentence(split, split.sentences, 'n1', ids());
+  assert.deepEqual([joined.sentences.length, joined.sentences[0].source, joined.sentences[0].text], [1, whole.source, whole.text]);
+  assert.equal(joined.sentences[0].translated_from, whole.source);
+  assert.deepEqual(joined.breaks, [{ at: 1.4, split: false }]);
+  assert.equal(joinSentence(joined, joined.sentences, 'n1', ids()), joined);
+  assert.equal(splitSentence(t, t.sentences, 'w', sentenceWords(speech, whole), 0, ids()), t);
+});
+
+test('joining with an untranslated sentence asks for a new translation', () => {
+  const list = [whole, sentence({ id: 'x', start: 3, end: 3.5, source: 'Amen.', text: '', translated_from: '' })];
+  const [s] = joinSentence(translation({ sentences: list }), list, 'w', ids()).sentences;
+  assert.deepEqual([s.text, s.translated_from, s.edited, s.end], ['', '', false, 3.5]);
+});
+
+test('a translation finishing after a split or join does not bring the old sentences back', () => {
+  const other = sentence({ id: 'x', start: 3, end: 3.5, source: 'Amen.', text: '', translated_from: '' });
+  const before = translation({ captions: true, sentences: [whole, other] });
+  const current = splitSentence(before, before.sentences, 'w', sentenceWords(speech, whole), 4, ids());
+  const done = { ...before, sentences: [whole, { ...other, text: 'Amém.' }] };
+  const merged = mergeTranslation(current, done);
+  assert.deepEqual(merged.sentences.map((s) => [s.id, s.text]), [['n1', 'E eu digo a vocês:'], ['n2', 'Deus é amor.'], ['x', 'Amém.']]);
+  assert.deepEqual(merged.breaks, current.breaks);
+  assert.deepEqual(keepFinished(before, merged).sentences.map((s) => s.id), ['w', 'x']);
+});
+
+test('a text typed just before joining is not lost', () => {
+  const list = [whole, sentence({ id: 'x', start: 3, end: 3.5 })];
+  const t = translation({ sentences: editSentence(list, 'w', 'Texto novo.') });
+  assert.deepEqual(latestTexts(list, t).map((s) => s.text), ['Texto novo.', 'Olá mundo']);
+  assert.equal(joinSentence(t, latestTexts(list, t), 'w', ids()).sentences[0].text, 'Texto novo. Olá mundo');
+});
+
+test('dragging a sentence changes its time and keeps its words', () => {
+  const list = [
+    sentence({ id: 'a', start: 0, end: 1.2, text: 'E eu digo a vocês:' }),
+    sentence({ id: 'b', start: 1.4, end: 2.6, text: '' }),
+  ];
+  const t = translation({ captions: true, sentences: list });
+  const clip = [{ start: 0, end: 5 }];
+  assert.deepEqual(sentenceBlocks(list).map((b) => [b.id, b.words.length, b.hidden]), [['a', 5, false], ['b', 2, true]]);
+
+  const later = moveSentence(t, list, 'b', 'move', 1, clip);
+  assert.deepEqual(later.timings, [{ at: 1.4, start: 2.4, end: 3.6 }]);
+  assert.deepEqual([later.sentences[0], later.sentences[1].spoken_start, later.sentences[1].audio], [list[0], 1.4, 's1.wav']);
+  // Never outside the clip, and dragging again replaces the mark.
+  const far = moveSentence(later, later.sentences, 'b', 'move', 99, clip);
+  assert.deepEqual(far.timings, [{ at: 1.4, start: 3.8, end: 5 }]);
+  // The end of one pushes the start of the next.
+  const longer = moveSentence(t, list, 'a', 'end', 1.8, clip);
+  assert.deepEqual(longer.sentences.map((s) => [s.start, s.end]), [[0, 1.8], [1.8, 2.6]]);
+  assert.equal(longer.timings?.length, 2);
+});
+
+test('a moved sentence can still be split and joined', () => {
+  const base = translation({ captions: true, sentences: [whole] });
+  const moved = moveSentence(base, [whole], 'w', 'move', 2, speech.cuts);
+  const words = sentenceWords(speech, moved.sentences[0]);
+  assert.equal(words.length, 7);
+  const split = splitSentence(moved, moved.sentences, 'w', words, 4, ids());
+  assert.deepEqual(split.sentences.map((s) => [s.start, s.end, s.spoken_start, s.spoken_end]), [[2, 3.2, 0, 1.2], [3.4, 4.6, 1.4, 2.6]]);
+  assert.deepEqual(split.breaks, [{ at: 1.4, split: true }]);
+  assert.deepEqual(split.timings, [{ at: 0, start: 2, end: 3.2 }, { at: 1.4, start: 3.4, end: 4.6 }]);
+  const joined = joinSentence(split, split.sentences, 'n1', ids());
+  assert.deepEqual([joined.sentences[0].start, joined.sentences[0].end, joined.breaks], [2, 4.6, [{ at: 1.4, split: false }]]);
+  assert.deepEqual(joined.timings?.find((x) => x.at === 0), { at: 0, start: 2, end: 4.6 });
 });

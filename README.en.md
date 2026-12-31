@@ -324,7 +324,7 @@ Workflow in the app:
 
 To translate a video:
 1. In **Origem**, choose the **Idioma do vídeo** (video language), or **Automático**, before analyzing. The wrong language ruins the transcript.
-2. In **Edição → Idioma**, pick **Traduzidas** (translated captions), **Dublado** (dubbed), or both, and click **Traduzir e dublar**.
+2. In **Edição → Idioma**, pick **Traduzidas** (translated captions), **Dublado** (dubbed), or both, and click **Traduzir e dublar**. If a sentence is too long or too short, use **Dividir** (split) or **Juntar com a próxima** (join with the next one) on it. On the timeline, each translated sentence is a bar: drag it to change its timing.
 3. Check the sentences, listen to the preview, and render. **Usar nos cortes marcados** copies the choices to the other selected clips; whatever is missing is translated and dubbed before rendering.
 
 When you need them:

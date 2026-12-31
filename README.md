@@ -322,7 +322,7 @@ Fluxo no app:
 
 Para traduzir um vídeo:
 1. Em **Origem**, escolha o **Idioma do vídeo** (ou **Automático**) antes de analisar. O idioma errado estraga a transcrição.
-2. Em **Edição → Idioma**, marque **Traduzidas**, **Dublado** ou os dois e clique em **Traduzir e dublar**.
+2. Em **Edição → Idioma**, marque **Traduzidas**, **Dublado** ou os dois e clique em **Traduzir e dublar**. Se uma frase ficou longa ou picada, use **Dividir** ou **Juntar com a próxima** nela. Na linha do tempo, cada frase traduzida é uma barra: arraste-a para mudar o tempo.
 3. Confira as frases, ouça a prévia e renderize. **Usar nos cortes marcados** repete as escolhas nos outros cortes; o que faltar é traduzido e dublado antes do render.
 
 Quando precisar:

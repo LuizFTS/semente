@@ -1,11 +1,14 @@
 import type {
   CaptionBlock,
+  CaptionWord,
   Cut,
   EditPlan,
   Framing,
   Keyframe,
   PlanWarning,
   Sentence,
+  SentenceBreak,
+  SentenceTiming,
   Translation,
 } from '../../core/models/plan.models';
 import type { VideoGrade } from '../../core/models/studio.models';
@@ -308,6 +311,14 @@ export function gradePreview(g: VideoGrade): { r: string; g: string; b: string; 
 
 // --- Translation and dubbing ------------------------------------------------------------------
 
+const sameBreaks = (a: Translation, b: Translation): boolean =>
+  JSON.stringify(a.breaks ?? []) === JSON.stringify(b.breaks ?? []);
+const audioOf = (s: Sentence): Pick<Sentence, 'audio' | 'duration' | 'words' | 'shortened'> => ({
+  audio: s.audio,
+  duration: s.duration,
+  words: s.words,
+  shortened: s.shortened,
+});
 const clearAudio = (s: Sentence): Sentence => ({ ...s, audio: '', duration: 0, words: [] });
 
 export function emptyTranslation(language: string): Translation {
@@ -319,6 +330,8 @@ export function emptyTranslation(language: string): Translation {
     voice: '',
     original_db: null,
     sentences: [],
+    breaks: [],
+    timings: [],
     title: '',
     description: '',
     hashtags: [],
@@ -334,14 +347,17 @@ export function mergeTranslation(current: Translation, done: Translation): Trans
 
   const currentById = new Map(current.sentences.map((s) => [s.id, s]));
   const doneIds = new Set(done.sentences.map((s) => s.id));
-  const sentences: Sentence[] = done.sentences.map((s) => {
+  // Split or joined while the engine worked: its sentences no longer match ours, except the untouched ones.
+  const reshaped = !sameBreaks(current, done);
+  const usable = reshaped ? done.sentences.filter((s) => currentById.has(s.id)) : done.sentences;
+  const sentences: Sentence[] = usable.map((s) => {
     const local = currentById.get(s.id);
     // A blank text asked for this automatic translation.
     if (local?.edited && local.text.trim() && local.text !== s.text) return local;
     return wrongVoice ? clearAudio(s) : s;
   });
   for (const local of current.sentences) {
-    if (local.edited && !doneIds.has(local.id)) sentences.push(local);
+    if ((local.edited || reshaped) && !doneIds.has(local.id)) sentences.push(local);
   }
   sentences.sort((a, b) => a.start - b.start);
 
@@ -354,6 +370,8 @@ export function mergeTranslation(current: Translation, done: Translation): Trans
     voice,
     original_db: current.original_db,
     sentences,
+    breaks: current.breaks ?? [],
+    timings: current.timings ?? [],
     title: keepTitle ? current.title : done.title,
     description: keepTitle ? current.description : done.description,
     hashtags: keepTitle ? current.hashtags : done.hashtags,
@@ -374,9 +392,20 @@ export function keepFinished(target: Translation, now: Translation): Translation
         const waiting = !s.text.trim() || (done?.text === s.text && !s.audio);
         return done && waiting ? done : s;
       })
-    : [...finished.values()];
+    : sameBreaks(target, now)
+      ? [...finished.values()]
+      : [];
   const post = target.title.trim() ? target : now;
   return { ...target, engine, voice, sentences, title: post.title, description: post.description, hashtags: post.hashtags };
+}
+
+/** The engine's sentence list, with texts changed in the plan since it was made. */
+export function latestTexts(list: Sentence[], t: Translation): Sentence[] {
+  const own = new Map(t.sentences.map((s) => [s.id, s]));
+  return list.map((s) => {
+    const now = own.get(s.id);
+    return now && now.text !== s.text ? { ...s, text: now.text, translated_from: now.translated_from, edited: now.edited, ...audioOf(now) } : s;
+  });
 }
 
 /** Mark only the matching sentence as edited and clear its audio. Same text returns the same list. */
@@ -384,6 +413,155 @@ export function editSentence(list: Sentence[], id: string, text: string): Senten
   const index = list.findIndex((s) => s.id === id);
   if (index < 0 || list[index].text === text) return list;
   return list.map((s, i) => (i === index ? { ...clearAudio(s), text, edited: true } : s));
+}
+
+const spoken = (s: Sentence): [number, number] =>
+  s.spoken_end ? [s.spoken_start ?? 0, s.spoken_end] : [s.start, s.end];
+
+/** Spoken words of a sentence that are still in the clip, in source time. */
+export function sentenceWords(plan: Pick<EditPlan, 'cuts' | 'captions'>, s: Sentence): CaptionWord[] {
+  const [from, to] = spoken(s);
+  return plan.captions
+    .flatMap((b) => b.words)
+    .filter((w) => {
+      const min = Math.min(0.06, (w.t1 - w.t0) / 2);
+      const kept = plan.cuts
+        .map((c) => [Math.max(w.t0, c.start), Math.min(w.t1, c.end)])
+        .filter(([a, b]) => b > a && b - a >= min);
+      if (!kept.length) return false;
+      const middle = (kept[0][0] + kept[kept.length - 1][1]) / 2;
+      return middle >= from && middle < to;
+    })
+    .sort((a, b) => a.t0 - b.t0 || a.t1 - b.t1);
+}
+
+/** Split a text at its line break or, without one, near `ratio`, preferring the end of a phrase. */
+export function splitText(text: string, ratio: number): [string, string] {
+  const tidy = (t: string): string => t.trim().split(/\s+/).join(' ');
+  const lines = text.trim().split(/\n+/);
+  if (lines.length > 1) return [tidy(lines[0]), tidy(lines.slice(1).join(' '))];
+  const words = tidy(text).split(' ');
+  if (words.length < 2) return [words[0], ''];
+  const total = words.join(' ').length;
+  let best = 1;
+  let bestScore = Infinity;
+  for (let k = 1; k < words.length; k++) {
+    const score =
+      Math.abs(words.slice(0, k).join(' ').length / total - ratio) - (/[.,;:!?…]["”»)]?$/.test(words[k - 1]) ? 0.15 : 0);
+    if (score < bestScore) [best, bestScore] = [k, score];
+  }
+  return [words.slice(0, best).join(' '), words.slice(best).join(' ')];
+}
+
+function addBreak(t: Translation, at: number, split: boolean): SentenceBreak[] {
+  return [...(t.breaks ?? []).filter((b) => Math.abs(b.at - at) > 0.001), { at, split }];
+}
+
+function addTiming(t: Translation, timing: SentenceTiming): SentenceTiming[] {
+  return [...(t.timings ?? []).filter((x) => Math.abs(x.at - timing.at) > 0.001), timing];
+}
+
+/** Split a sentence before its word `index`. The new parts get new ids: their audio has to be made again. */
+export function splitSentence(
+  t: Translation,
+  list: Sentence[],
+  id: string,
+  words: CaptionWord[],
+  index: number,
+  newId: () => string
+): Translation {
+  const s = list.find((x) => x.id === id);
+  if (!s || index < 1 || index >= words.length) return t;
+  const [a, b] = [words.slice(0, index), words.slice(index)].map((part) => part.map((w) => w.text).join(' '));
+  const [textA, textB] = splitText(s.text, a.length / (a.length + b.length));
+  const current = s.translated_from === s.source;
+  // A sentence the user moved splits at the same proportion.
+  const [from, to] = spoken(s);
+  const moved = from !== s.start || to !== s.end;
+  const shown = (time: number): number =>
+    moved ? ms(s.start + ((time - from) * (s.end - s.start)) / Math.max(1e-6, to - from)) : time;
+  const part = (source: string, text: string, start: number, end: number): Sentence => ({
+    ...clearAudio(s), id: newId(), source, text, translated_from: current && text ? source : '', shortened: 0,
+    start: shown(start), end: shown(end), spoken_start: start, spoken_end: end,
+  });
+  const at = words[index].t0;
+  const parts = [part(a, textA, from, words[index - 1].t1), part(b, textB, at, to)];
+  const next = { ...t, sentences: list.flatMap((x) => (x === s ? parts : [x])), breaks: addBreak(t, at, true) };
+  return moved ? parts.reduce(withTiming, next) : next;
+}
+
+const withTiming = (t: Translation, s: Sentence): Translation => ({
+  ...t,
+  timings: addTiming(t, { at: spoken(s)[0], start: s.start, end: s.end }),
+});
+
+/** Join a sentence with the next one. If one of them has no translation yet, the whole is translated again. */
+export function joinSentence(t: Translation, list: Sentence[], id: string, newId: () => string): Translation {
+  const i = list.findIndex((s) => s.id === id);
+  if (i < 0 || i === list.length - 1) return t;
+  const [a, b] = [list[i], list[i + 1]];
+  const whole = a.text.trim() !== '' && b.text.trim() !== '';
+  const joined: Sentence = {
+    ...clearAudio(a),
+    id: newId(),
+    end: b.end,
+    source: `${a.source} ${b.source}`,
+    text: whole ? `${a.text.trim()} ${b.text.trim()}` : '',
+    translated_from: whole ? `${a.translated_from} ${b.translated_from}` : '',
+    edited: whole && (a.edited || b.edited),
+    shortened: 0,
+    spoken_start: spoken(a)[0],
+    spoken_end: spoken(b)[1],
+  };
+  const next = {
+    ...t,
+    sentences: [...list.slice(0, i), joined, ...list.slice(i + 2)],
+    breaks: addBreak(t, spoken(b)[0], false),
+  };
+  const moved = [a, b].some((s) => spoken(s)[0] !== s.start || spoken(s)[1] !== s.end);
+  return moved ? withTiming(next, joined) : next;
+}
+
+/** Translated sentences as timeline blocks. Until they are translated, they show the original. */
+export function sentenceBlocks(list: Sentence[]): CaptionBlock[] {
+  return list.map((s) => {
+    const texts = (s.text.trim() || s.source).split(/\s+/);
+    const step = (s.end - s.start) / texts.length;
+    const words = texts.map((text, i) => ({
+      text,
+      t0: s.start + i * step,
+      t1: i === texts.length - 1 ? s.end : s.start + (i + 1) * step,
+    }));
+    return { id: s.id, hidden: !s.text.trim(), words };
+  });
+}
+
+/** Move a sentence by `value` seconds, or one of its edges to `value`. Neighbours give way, as with captions. */
+export function moveSentence(
+  t: Translation,
+  list: Sentence[],
+  id: string,
+  part: 'move' | 'start' | 'end',
+  value: number,
+  cuts: Cut[]
+): Translation {
+  const s = list.find((x) => x.id === id);
+  if (!s) return t;
+  const [first, last] = [clipStart(cuts), clipEnd(cuts)];
+  const blocks = sentenceBlocks(list);
+  const after =
+    part === 'move'
+      ? moveBlock(blocks, id, clamp(value, Math.min(0, first - s.start), Math.max(0, last - s.end)))
+      : resizeBlock(blocks, id, part, clamp(value, first, last));
+  let next: Translation = t;
+  const sentences = list.map((x, i) => {
+    if (after[i] === blocks[i]) return x;
+    const [from, to] = spoken(x);
+    const moved = { ...x, start: blockStart(after[i]), end: blockEnd(after[i]), spoken_start: from, spoken_end: to };
+    next = withTiming(next, moved);
+    return moved;
+  });
+  return { ...next, sentences };
 }
 
 /** Change the dubbing engine and voice, clearing all sentence audio. Same pair returns the same object. */
