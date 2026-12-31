@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from engine.core.config import SubtitleStyle, VideoGrade, grade_from_dict, subtitles_from_dict
+from engine.core.languages import LANGUAGES
 from engine.render.captions import Caption, Word, group_words
 
 PLAN_VERSION = 1
@@ -79,6 +80,39 @@ class CaptionBlock:
 
 
 @dataclass
+class Sentence:
+    id: str
+    start: float
+    end: float
+    source: str
+    text: str = ""
+    translated_from: str = ""
+    edited: bool = False
+    shortened: int = 0
+    audio: str = ""
+    duration: float = 0.0  # natural length in seconds
+    words: list[CaptionWord] = field(default_factory=list)  # relative to the start of the audio
+
+
+@dataclass
+class Translation:
+    language: str = "pt-BR"
+    captions: bool = False
+    audio: bool = False
+    engine: str = ""
+    voice: str = ""
+    original_db: float | None = None  # None = muted
+    sentences: list[Sentence] = field(default_factory=list)
+    title: str = ""
+    description: str = ""
+    hashtags: list[str] = field(default_factory=list)
+
+    @property
+    def active(self) -> bool:
+        return self.captions or self.audio
+
+
+@dataclass
 class PlanWarning:
     type: str
     start: float
@@ -103,6 +137,7 @@ class EditPlan:
     auto_start: float = 0.0  # what the automation proposed, for "restore automatic"
     auto_end: float = 0.0
     edited: bool = False
+    translation: Translation | None = None
     version: int = PLAN_VERSION
 
     @property
@@ -185,7 +220,51 @@ class EditPlan:
             auto_start=_num(raw.get("auto_start"), cuts[0].start, 0.0),
             auto_end=_num(raw.get("auto_end"), cuts[-1].end, 0.0),
             edited=bool(raw.get("edited")),
+            translation=_translation_from_dict(raw.get("translation")),
         )
+
+
+def _translation_from_dict(raw: Any) -> Translation | None:
+    if not raw:
+        return None
+    language = str(raw.get("language") or "pt-BR")
+    if language not in LANGUAGES:
+        language = "pt-BR"
+    raw_db = raw.get("original_db")
+    sentences: list[Sentence] = []
+    for s in raw.get("sentences") or []:
+        words = [
+            CaptionWord(_num(w.get("t0"), 0.0, 0.0), _num(w.get("t1"), 0.0, 0.0), str(w.get("text") or "").strip())
+            for w in s.get("words") or []
+        ]
+        words = [w for w in words if w.text and w.t1 > w.t0]
+        sentences.append(
+            Sentence(
+                id=str(s.get("id") or new_id()),
+                start=_num(s.get("start"), 0.0, 0.0),
+                end=_num(s.get("end"), 0.0, 0.0),
+                source=str(s.get("source") or ""),
+                text=str(s.get("text") or ""),
+                translated_from=str(s.get("translated_from") or ""),
+                edited=bool(s.get("edited")),
+                shortened=max(0, int(_num(s.get("shortened"), 0))),
+                audio=str(s.get("audio") or ""),
+                duration=_num(s.get("duration"), 0.0, 0.0),
+                words=words,
+            )
+        )
+    return Translation(
+        language=language,
+        captions=bool(raw.get("captions")),
+        audio=bool(raw.get("audio")),
+        engine=str(raw.get("engine") or ""),
+        voice=str(raw.get("voice") or ""),
+        original_db=None if raw_db is None else _num(raw_db, 0.0, -40.0, 0.0),
+        sentences=sentences,
+        title=str(raw.get("title") or ""),
+        description=str(raw.get("description") or ""),
+        hashtags=[str(h) for h in raw.get("hashtags") or []],
+    )
 
 
 def normalize_cuts(cuts: list[Cut], duration: float | None = None) -> list[Cut]:
