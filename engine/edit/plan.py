@@ -332,6 +332,15 @@ class TimeMap:
                 return s.out + (t - s.start)
         return None
 
+    def to_source(self, out: float) -> float:
+        """Source time of an output time, clamped to the ends. At a join, returns the next piece's start."""
+        if out <= 0.0:
+            return self.segments[0].start
+        for s in self.segments:
+            if out < s.out + s.duration:
+                return s.start + (out - s.out)
+        return self.segments[-1].end
+
 
 def frame_position(framing: Framing, t: float) -> tuple[float, float]:
     """Crop center at source time ``t``: linear between keyframes, held outside them."""
@@ -354,20 +363,25 @@ def plan_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False) -> l
     """
     if not plan.captions_on:
         return []
-    captions: list[Caption] = []
-    for seg in tmap.segments:
-        shift = 0.0 if source_time else seg.out - seg.start
-        for block in plan.captions:
-            if block.hidden or block.words[-1].t1 <= seg.start or block.words[0].t0 >= seg.end:
-                continue
-            words: list[Word] = []
-            for w in block.words:
-                t0, t1 = max(w.t0, seg.start), min(w.t1, seg.end)
-                if t1 - t0 < min(0.06, (w.t1 - w.t0) / 2):
+    if plan.translation and plan.translation.captions:
+        from engine.edit.dubbing import translated_captions
+
+        captions = translated_captions(plan, tmap, source_time=source_time)
+    else:
+        captions = []
+        for seg in tmap.segments:
+            shift = 0.0 if source_time else seg.out - seg.start
+            for block in plan.captions:
+                if block.hidden or block.words[-1].t1 <= seg.start or block.words[0].t0 >= seg.end:
                     continue
-                words.append(Word(t0 + shift, t1 + shift, w.text))
-            if words:
-                captions.append(Caption(words[0].start, words[-1].end, words))
+                words: list[Word] = []
+                for w in block.words:
+                    t0, t1 = max(w.t0, seg.start), min(w.t1, seg.end)
+                    if t1 - t0 < min(0.06, (w.t1 - w.t0) / 2):
+                        continue
+                    words.append(Word(t0 + shift, t1 + shift, w.text))
+                if words:
+                    captions.append(Caption(words[0].start, words[-1].end, words))
     for a, b in zip(captions, captions[1:], strict=False):
         if a.end > b.start:
             a.end = b.start
