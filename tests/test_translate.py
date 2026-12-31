@@ -197,3 +197,31 @@ def test_copied_placeholder_is_not_a_translation():
     backend = FakeBackend('{"translations": [{"id": 1, "text": "..."}]}')
     with pytest.raises(RuntimeError, match="não traduziu todas"):
         translate_lines(backend, [Line("God is love.", 20)], "pt-BR", log=lambda *_: None)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ('Deus é amor." (ou "Deus tem de odiar, porque é amor.', "Deus é amor."),
+        ('Deus é amor. (ou "Deus é o amor.")', "Deus é amor."),
+        ("Deus (o Pai) é amor.", "Deus é amor."),
+        ("Deus é amor (literalmente).", "Deus é amor."),
+        ('Ele disse: "Deus é amor."', 'Ele disse: "Deus é amor."'),
+    ],
+)
+def test_alternatives_and_notes_are_cut_from_translations(answer, expected):
+    backend = FakeBackend([{"id": 1, "text": answer}])
+    lines = [Line("God is love.", 20, current="Uma frase atual bem mais comprida do que todas as outras.")]
+    assert translate_lines(backend, lines, "pt-BR", log=lambda *_: None) == [expected]
+    assert shorten_lines(backend, lines, "pt-BR", log=lambda *_: None) == [expected]
+
+
+def test_parentheses_of_the_original_are_kept():
+    backend = FakeBackend([{"id": 1, "text": "Deus (o Pai) é amor."}])
+    lines = [Line("God (the Father) is love.", 20)]
+    assert translate_lines(backend, lines, "pt-BR", log=lambda *_: None) == ["Deus (o Pai) é amor."]
+
+
+def test_an_answer_that_is_only_a_note_is_asked_again():
+    backend = FakeBackend([{"id": 1, "text": "(sem tradução)"}], [{"id": 1, "text": "Deus é amor."}])
+    assert translate_lines(backend, [Line("God is love.", 20)], "pt-BR", log=lambda *_: None) == ["Deus é amor."]

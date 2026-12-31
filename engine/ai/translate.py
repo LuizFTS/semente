@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from engine.ai.clips import parse_hashtags
@@ -20,7 +21,7 @@ Regras:
 - Forma usual do idioma para nomes e citações bíblicas.
 - Números escritos como se fala.
 - Use o valor de "max" como meta de caracteres (quanto mais perto ou abaixo, melhor).
-- Um item por número.
+- Um item por número, com uma única versão: sem alternativas, parênteses ou observações.
 
 Responda APENAS com JSON válido, neste formato:
 {{"translations": [{{"id": 1, "text": "..."}}]}}
@@ -37,7 +38,7 @@ Regras:
 - Forma usual do idioma para nomes e citações bíblicas.
 - Números escritos como se fala.
 - Use o valor de "max" como meta de caracteres, ficando mais curto que "atual".
-- Um item por número.
+- Um item por número, com uma única versão: sem alternativas, parênteses ou observações.
 
 Responda APENAS com JSON válido, neste formato:
 {{"translations": [{{"id": 1, "text": "..."}}]}}
@@ -81,8 +82,21 @@ def _collapse(text: str) -> str:
     return " ".join(text.split())
 
 
-def _collect(items: list[dict], wanted: set[int]) -> dict[int, str]:
-    """Map valid 1-based line numbers to non-blank texts, ignoring duplicates and bad ids."""
+def _single_version(text: str, source: str) -> str:
+    """Cut alternatives and notes a model adds in parentheses: everything here is captioned and spoken."""
+    if "(" in source:
+        return text
+    cut = re.sub(r"\s*\([^()]*(?:\)|$)", "", text).strip()
+    if cut != text and cut.count('"') % 2:  # the quote that closed the first alternative
+        cut = cut.strip('"').strip()
+    return cut
+
+
+def _collect(items: list[dict], wanted: dict[int, str]) -> dict[int, str]:
+    """Map valid 1-based line numbers to non-blank texts, ignoring duplicates and bad ids.
+
+    ``wanted`` holds the original sentence of each line number.
+    """
     found: dict[int, str] = {}
     for item in items:
         raw_id = item.get("id")
@@ -95,7 +109,7 @@ def _collect(items: list[dict], wanted: set[int]) -> dict[int, str]:
         if idx not in wanted or idx in found:
             continue
         raw_text = item.get("text")
-        text = _collapse(raw_text) if isinstance(raw_text, str) else ""
+        text = _single_version(_collapse(raw_text), wanted[idx]) if isinstance(raw_text, str) else ""
         if any(c.isalnum() for c in text):  # small models sometimes copy the "..." of the example
             found[idx] = text
     return found
@@ -108,7 +122,7 @@ def translate_lines(backend: Backend, lines: list[Line], language: str, log=prin
     target = LANGUAGES[language][1]
     found: dict[int, str] = {}
     for _ in range(2):
-        missing = {i for i in range(1, len(lines) + 1) if i not in found}
+        missing = {i: line.source for i, line in enumerate(lines, 1) if i not in found}
         if not missing:
             break
         block = "\n".join(
@@ -134,7 +148,8 @@ def shorten_lines(backend: Backend, lines: list[Line], language: str, log=print)
         for i, line in enumerate(lines, 1)
     )
     prompt = SHORTEN_PROMPT.format(text=block, language=target)
-    found = _collect(_ask(backend, prompt, TRANSLATIONS, log), set(range(1, len(lines) + 1)))
+    sources = {i: line.source for i, line in enumerate(lines, 1)}
+    found = _collect(_ask(backend, prompt, TRANSLATIONS, log), sources)
     out: list[str] = []
     for i, line in enumerate(lines, 1):
         candidate = found.get(i, "")
