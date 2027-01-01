@@ -87,6 +87,15 @@ The interface is in Brazilian Portuguese, so this guide keeps the names shown on
 - Projects never expire: they stay on the computer until you delete them, and the list shows how much space each one takes.
 - Changes made in **Configurações** (settings) are stored in `~/.semente/settings.json` and take precedence over `.env`.
 
+### Publish to YouTube
+- **All at once:** every rendered clip shows up in the **Publicar** (publish) tab with its title, description, and hashtags. Set the dates, review, and send them all with one click. They stay private on YouTube until their scheduled time.
+- **Dates in bulk:** pick a start date, weekdays, and times, and the app spreads the selected videos over the free slots. Each date can still be changed by hand.
+- **Disclosures:** paid promotion, made for kids, and AI-generated content. Dubbed clips require you to choose the AI one.
+- **Uploads that continue:** if the connection drops or the app closes, the upload resumes where it stopped, without duplicating the video.
+- **Drive folder (optional):** with Google Drive for desktop, each video is copied to `year/month/day` of its publication date.
+- **Connection:** done once per channel, with free Google Cloud credentials. The steps are in the tab itself. Keys are stored in `~/.semente/publish/`, encrypted by Windows.
+- **Limits:** the API allows 100 uploads per day per Google Cloud project, and YouTube has its own limit per channel. The queue pauses when either is reached.
+
 ### Fast Rendering (FFmpeg + libass + GPU)
 - **Direct FFmpeg + `libass` pipeline:** replaces MoviePy's Python frame loop (kept as an optional fallback) with native C filters.
 - **Automatic H.264 GPU encoder detection:** probes `h264_nvenc` (NVIDIA), `h264_qsv` (Intel QuickSync), and `h264_amf` (AMD), falling back cleanly to `libx264`.
@@ -188,6 +197,11 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 │   │   ├── captions.py              # Caption grouping and word-synced editing
 │   │   ├── subtitles.py             # Pillow captions (MoviePy fallback)
 │   │   └── moviepy_render.py        # Legacy MoviePy fallback
+│   ├── publish/
+│   │   ├── publisher.py             # Video list and upload queue
+│   │   ├── youtube.py               # Channel connection and resumable upload
+│   │   ├── archive.py               # Copy to year/month/day
+│   │   └── vault.py                 # Encrypted keys
 │   ├── interfaces/
 │   │   ├── analysis_queue.py        # Queue of analyses
 │   │   ├── bridge.py                # NDJSON bridge for Wails/Go

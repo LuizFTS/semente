@@ -85,6 +85,15 @@ A escolha dos trechos funciona com uma **IA local**, com uma **IA externa** (Goo
 - Projetos não expiram: ficam no computador até você apagá-los, e a lista mostra quanto espaço cada um ocupa.
 - As mudanças feitas em **Configurações** ficam em `~/.semente/settings.json` e valem mais que o `.env`.
 
+### Publicar no YouTube
+- **Tudo de uma vez:** cada corte renderizado entra na aba **Publicar** com título, descrição e hashtags. Você define as datas, confere e envia todos com um clique. Eles ficam privados no YouTube até a hora programada.
+- **Datas em lote:** escolha a data inicial, os dias da semana e os horários, e o app distribui os vídeos marcados nos horários livres. Cada data pode ser ajustada à mão.
+- **Declarações:** promoção paga, conteúdo para crianças e conteúdo gerado por IA. Em cortes dublados, você precisa escolher a de IA.
+- **Envio que continua:** se a internet cair ou o app fechar, o envio segue de onde parou, sem duplicar o vídeo.
+- **Pasta do Drive (opcional):** com o Google Drive para computador, cada vídeo é copiado para `ano/mês/dia` da data de publicação.
+- **Conexão:** é feita uma vez por canal, com um acesso gratuito do Google Cloud. O passo a passo está na própria aba. As chaves ficam em `~/.semente/publish/`, cifradas pelo Windows.
+- **Limites:** a API permite 100 envios por dia por projeto do Google Cloud, e o YouTube tem um limite próprio por canal. Ao atingir um deles, a fila pausa.
+
 ### Renderização rápida (FFmpeg + libass + GPU)
 - **Motor direto FFmpeg + `libass`:** substitui o loop frame a frame do MoviePy (mantido como fallback opcional) por filtros nativos em C.
 - **Auto-detecção de encoder H.264:** testa automaticamente `h264_nvenc` (NVIDIA), `h264_qsv` (Intel QuickSync) e `h264_amf` (AMD), com fallback para `libx264`.
@@ -186,6 +195,11 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 │   │   ├── captions.py              # Agrupamento e edição com sincronia de palavras
 │   │   ├── subtitles.py             # Render Pillow (fallback MoviePy)
 │   │   └── moviepy_render.py        # Fallback legado
+│   ├── publish/
+│   │   ├── publisher.py             # Lista de vídeos e fila de envio
+│   │   ├── youtube.py               # Conexão do canal e envio retomável
+│   │   ├── archive.py               # Cópia em ano/mês/dia
+│   │   └── vault.py                 # Chaves cifradas
 │   ├── interfaces/
 │   │   ├── analysis_queue.py        # Fila de análises
 │   │   ├── bridge.py                # Bridge NDJSON para Wails/Go
