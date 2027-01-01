@@ -23,18 +23,23 @@ def _samples(video_path: Path, start: float, end: float):
     return np.frombuffer(raw[: len(raw) // 2 * 2], dtype=np.int16).astype(np.float32)
 
 
-def audio_peaks(video_path: Path, start: float, end: float, buckets: int) -> list[float]:
-    """``buckets`` values from 0 to 1 with the loudness of ``[start, end]``, relative to its maximum."""
+def audio_peaks(
+    video_path: Path, start: float, end: float, buckets: int, top: float | None = None
+) -> tuple[list[float], float]:
+    """``buckets`` values from 0 to 1 with the loudness of ``[start, end]``, and what 1 stands for.
+
+    Relative to the maximum of the stretch, or to ``top``, so a close-up keeps the scale of the whole.
+    """
     import numpy as np
 
     buckets = max(1, min(8000, int(buckets)))
     samples = np.abs(_samples(video_path, start, end))
     if not len(samples):
-        return [0.0] * buckets
+        return [0.0] * buckets, top or 1.0
     edges = np.linspace(0, len(samples), buckets + 1).astype(int)
     peaks = np.array([samples[a:b].max() if b > a else 0.0 for a, b in zip(edges[:-1], edges[1:], strict=True)])
-    top = float(np.percentile(peaks, 99)) or 1.0
-    return [round(float(v), 3) for v in np.clip(peaks / top, 0, 1)]
+    top = top or float(np.percentile(peaks, 99)) or 1.0
+    return [round(float(v), 3) for v in np.clip(peaks / top, 0, 1)], top
 
 
 def silences(

@@ -115,15 +115,29 @@ def grade_from_dict(raw: dict[str, Any] | None, base: VideoGrade | None = None) 
     )
 
 
+# Where each AI keeps its model name.
+MODEL_FIELDS = {
+    "openai": "openai_model",
+    "gemini": "gemini_model",
+    "openai-cloud": "openai_cloud_model",
+    "anthropic": "anthropic_model",
+}
+
+
 @dataclass
 class Settings:
     # LLM
-    backend: str = "gemini"  # gemini | openai (any compatible server, e.g. a local one) | none
+    backend: str = "gemini"  # openai (any compatible server, e.g. a local one) | gemini | openai-cloud | anthropic | none
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash"
     openai_base_url: str = "http://localhost:11434/v1"
     openai_model: str = "qwen3:30b"
     openai_api_key: str = "none"
+    # OpenAI's own API. Apart from the fields above, so the local server's setup is never lost.
+    openai_cloud_api_key: str | None = None
+    openai_cloud_model: str = "gpt-6.2-sol"
+    anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-opus-5-6"
     chunk_chars: int | None = None  # None = backend default
     temperature: float = 0.7
     # Transcription
@@ -154,6 +168,8 @@ class Settings:
     video_fade_out: float = 0.35
     dynamic_zoom: bool = True  # subtle slow zoom-in across the clip
     progress_bar: bool = False  # thin progress bar at the bottom edge
+    pause_min: float = 0.6  # silences from this length on are removed with the pauses button
+    pause_keep: float = 0.25  # seconds of air left in each one
     render_engine: str = "ffmpeg"  # ffmpeg | moviepy
     video_encoder: str = "auto"  # auto | libx264 | h264_nvenc | h264_qsv | h264_amf
     grade: VideoGrade = field(default_factory=VideoGrade)
@@ -171,14 +187,19 @@ class Settings:
     def llm_model(self) -> str:
         if self.backend == "none":
             return "sem IA"
-        return self.gemini_model if self.backend == "gemini" else self.openai_model
+        return getattr(self, MODEL_FIELDS.get(self.backend, "openai_model"))
+
+    @property
+    def cloud_ai(self) -> bool:
+        """A large model behind a provider's API, as opposed to a local server."""
+        return self.backend in ("gemini", "openai-cloud", "anthropic")
 
     @property
     def effective_chunk_chars(self) -> int:
         if self.chunk_chars:
             return self.chunk_chars
-        # Gemini has a huge context; local servers often default to 4k-8k tokens.
-        return 400_000 if self.backend == "gemini" else 10_000
+        # Cloud models have a huge context; local servers often default to 4k-8k tokens.
+        return 400_000 if self.cloud_ai else 10_000
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -217,6 +238,10 @@ class Settings:
             openai_base_url=_env("OPENAI_BASE_URL", cls.openai_base_url),
             openai_model=_env("OPENAI_MODEL", cls.openai_model),
             openai_api_key=_env("OPENAI_API_KEY", cls.openai_api_key),
+            openai_cloud_api_key=_env("OPENAI_CLOUD_API_KEY"),
+            openai_cloud_model=_env("OPENAI_CLOUD_MODEL", cls.openai_cloud_model),
+            anthropic_api_key=_env("ANTHROPIC_API_KEY"),
+            anthropic_model=_env("ANTHROPIC_MODEL", cls.anthropic_model),
             chunk_chars=int(chunk) if chunk else None,
             use_whisper_api=_env_bool("USE_WHISPER_API", False),
             whisper_api_url=_env("WHISPER_API_URL", cls.whisper_api_url),

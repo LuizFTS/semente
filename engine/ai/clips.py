@@ -90,6 +90,36 @@ def parse_hashtags(value) -> list[str]:
     return tags
 
 
+HASHTAGS_LIMIT = 500  # characters, the size of the tags field on YouTube
+
+
+def join_hashtags(tags: list[str]) -> str:
+    return ", ".join(tags)
+
+
+def fit_hashtags(tags: list[str], limit: int = HASHTAGS_LIMIT) -> list[str]:
+    """As many hashtags as fit in ``limit`` characters once joined, in order and without repeating."""
+    out: list[str] = []
+    seen: set[str] = set()
+    size = 0
+    for tag in tags:
+        tag = "#" + re.sub(r"[\s,]+", "", tag).lstrip("#")
+        extra = len(tag) + (2 if out else 0)
+        if len(tag) < 2 or tag.lower() in seen or size + extra > limit:
+            continue
+        seen.add(tag.lower())
+        out.append(tag)
+        size += extra
+    return out
+
+
+def read_hashtags(value) -> list[str]:
+    """Hashtags from an AI answer: a text with commas, or the list some models insist on."""
+    if isinstance(value, str) and "," in value:
+        value = value.split(",")
+    return fit_hashtags(parse_hashtags(value))
+
+
 def validate_clip(clip: Clip, duration: float | None, min_seconds: float, max_seconds: float) -> list[str]:
     """Return a list of problems (empty if the clip is usable). May clamp ``end`` to the duration."""
     errors = []

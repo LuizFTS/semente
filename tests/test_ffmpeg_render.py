@@ -213,6 +213,7 @@ def _dub_plan(sample_video, segments, settings, tmp_path, *, original_db=None, a
     from engine.edit.sentences import sync_sentences
 
     plan = plan_clip(sample_video, Clip(0.5, 5.0), segments, settings, exact=True, log=quiet)
+    plan.normalize_audio = False  # these tests measure the level of the mix
     if cuts is not None:
         plan.cuts = cuts
     folder = tmp_path / "dub"
@@ -449,3 +450,44 @@ def test_render_plan_checks_ready_before_encoder_probe(sample_video, segments, s
         render_plan(sample_video, plan, tmp_path / "never.mp4", settings, dub_folder=folder, log=quiet, progress=quiet)
     assert probed == []
     assert list(tmp_path.glob("never*")) == []
+
+
+def test_sound_is_cut_to_the_millisecond(tmp_path, settings):
+    """Two clicks end up exactly as far apart as the cuts between them say."""
+    import wave
+
+    import numpy as np
+
+    from engine.edit.plan import Cut, EditPlan, Framing
+    from engine.media.probe import probe_video
+
+    rate = 48000
+    sound = np.zeros(rate * 5, dtype=np.int16)
+    for at in (0.5, 4.0):
+        sound[int(at * rate) : int(at * rate) + 24] = 30000
+    with wave.open(str(tmp_path / "clicks.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(sound.tobytes())
+    source = tmp_path / "clicks.mov"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=320x180:r=30:d=5", "-i", str(tmp_path / "clicks.wav")]
+        + ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(source)],
+        check=True,
+    )
+    cuts, at = [], 0.0
+    for start, end in [(1.0, 1.007), (1.5, 1.513), (2.0, 2.111), (2.5, 2.505), (3.0, 3.017)]:
+        cuts.append(Cut(at, start))
+        at = end
+    cuts.append(Cut(at, 5.0))
+    removed = 0.007 + 0.013 + 0.111 + 0.005 + 0.017
+    plan = EditPlan(clip_id="x", cuts=cuts, framing=Framing(mode="fixed"), captions=[], normalize_audio=False)
+    out = render_plan(source, plan, tmp_path / "out.mp4", settings, log=quiet)
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(out), "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"], capture_output=True, check=True
+    ).stdout
+    heard = np.abs(np.frombuffer(raw, dtype=np.int16).astype(float))
+    first, second = heard[: rate * 2].argmax(), rate * 2 + heard[rate * 2 :].argmax()
+    assert (second - first) / rate == pytest.approx(3.5 - removed, abs=0.001)
+    assert probe_video(out).duration == pytest.approx(5.0 - removed, abs=0.03)

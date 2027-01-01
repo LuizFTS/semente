@@ -11,8 +11,8 @@ import unicodedata
 from pathlib import Path
 
 from engine import __version__
-from engine.ai.clips import Clip, validate_clip
-from engine.core.config import Settings
+from engine.ai.clips import Clip, join_hashtags, validate_clip
+from engine.core.config import MODEL_FIELDS, Settings
 from engine.core.timeparse import format_time, parse_range, parse_time
 
 
@@ -38,8 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-seconds", type=float, default=None, help="duração máxima do Short (padrão: 60)")
 
     ai = p.add_argument_group("IA")
-    ai.add_argument("--backend", choices=["gemini", "openai", "none"], help="backend de LLM; none = sem IA (env CEREBRO_BACKEND)")
-    ai.add_argument("--model", help="modelo de LLM (env GEMINI_MODEL / OPENAI_MODEL)")
+    ai.add_argument("--backend", choices=[*MODEL_FIELDS, "none"], help="backend de LLM; openai = servidor local ou compatível, none = sem IA (env CEREBRO_BACKEND)")
+    ai.add_argument("--model", help="modelo de LLM do backend escolhido (env GEMINI_MODEL, OPENAI_MODEL, OPENAI_CLOUD_MODEL ou ANTHROPIC_MODEL)")
     ai.add_argument(
         "--chunk-chars",
         type=int,
@@ -89,10 +89,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
     if args.backend:
         s.backend = args.backend
     if args.model:
-        if s.backend == "gemini":
-            s.gemini_model = args.model
-        else:
-            s.openai_model = args.model
+        setattr(s, MODEL_FIELDS.get(s.backend, "openai_model"), args.model)
     if args.chunk_chars:
         s.chunk_chars = args.chunk_chars
     if args.lang:
@@ -220,6 +217,7 @@ def output_paths(output: Path, n: int) -> list[Path]:
 
 def write_metadata(path: Path, clip: Clip, source) -> None:
     data = {"source": source.title, "url_or_file": str(source.original), **clip.to_dict()}
+    data["hashtags_text"] = join_hashtags(clip.hashtags)  # ready to paste
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -230,6 +228,7 @@ def run(args: argparse.Namespace) -> int:
 
     # Import the heavy modules only once the arguments are valid.
     from engine.ai.llm import find_clips
+    from engine.media.align import ensure_aligned
     from engine.media.download import get_source
     from engine.media.transcribe import transcribe
     from engine.render.ffmpeg_render import ffmpeg_available, probe_video, render_clip_ffmpeg
@@ -271,6 +270,8 @@ def run(args: argparse.Namespace) -> int:
             )
 
         result = transcribe(source.path, source.id, settings, start=range_start, end=range_end)
+        if use_ffmpeg:
+            ensure_aligned(result, source.path)
         transcript_file = folder / f"{slugify(source.title, 'video')}-transcricao.txt"
         transcript_file.parent.mkdir(parents=True, exist_ok=True)
         transcript_file.write_text(f"Origem: {args.source}\n{result['text']}\n", encoding="utf-8")
@@ -314,7 +315,7 @@ def run(args: argparse.Namespace) -> int:
                 if clip.description:
                     print(f"   Descrição: {clip.description}")
                 if clip.hashtags:
-                    print(f"   Hashtags: {' '.join(clip.hashtags)}")
+                    print(f"   Hashtags: {join_hashtags(clip.hashtags)}")
         return 0
     finally:
         if video is not None:

@@ -19,7 +19,7 @@ from engine.media.dub import time_words, voice_sentence
 from engine.media.tts import Speaker, default_voice, make_speaker
 
 _CANCELLED = "Operação cancelada pelo usuário."
-_NO_AI = "Traduzir precisa de uma IA. Escolha Gemini ou um servidor em Configurações."
+_NO_AI = "Traduzir precisa de uma IA. Escolha uma IA local ou externa em Configurações."
 _SHORTEN_BATCH = 20
 
 _T = TypeVar("_T")

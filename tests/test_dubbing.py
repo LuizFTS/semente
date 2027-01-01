@@ -250,7 +250,7 @@ def test_translated_captions_with_dub_without_words_spreads_over_placed_length()
         duration=3.0,
         words=[],
     )
-    plan = _plan_with_sentences([s], [Cut(0.0, 2.5)], captions=True, audio=True, captions_max_words=2)
+    plan = _plan_with_sentences([s], [Cut(0.0, 2.4)], captions=True, audio=True, captions_max_words=2)
     tmap = TimeMap(plan.cuts)
     placed = place([s], tmap)[0]
 
@@ -266,7 +266,7 @@ def test_translated_captions_without_dub_stays_within_sentence():
     s = _sentence(
         "a",
         1.0,
-        4.0,
+        3.5,
         source="God loves you very much.",
         text="Deus ama você muito",
         audio="",
@@ -278,7 +278,7 @@ def test_translated_captions_without_dub_stays_within_sentence():
     caps = translated_captions(plan, tmap)
     assert [[w.text for w in c.words] for c in caps] == [["Deus", "ama"], ["você", "muito"]]
     assert caps[0].start == pytest.approx(1.0)
-    assert caps[-1].end == pytest.approx(4.0)
+    assert caps[-1].end == pytest.approx(3.5)
     # Longer words get more time than shorter words.
     w_ama, w_muito = caps[0].words[1], caps[1].words[1]
     assert (w_muito.end - w_muito.start) > (w_ama.end - w_ama.start)
@@ -323,9 +323,9 @@ def test_translated_captions_source_time_stays_inside_kept_pieces():
             assert any(seg.start - 1e-9 <= w.start and w.end <= seg.end + 1e-9 for seg in tmap.segments)
 
 
-def test_sentence_starting_on_frame_aligned_edge_is_not_dropped():
-    cuts = [Cut(10.01, 13.0)]
-    tmap = TimeMap(cuts, fps=30)
+def test_sentence_starting_just_before_the_edge_is_not_dropped():
+    cuts = [Cut(10.013, 13.0)]
+    tmap = TimeMap(cuts)
     s = _sentence(
         "edge",
         10.01,

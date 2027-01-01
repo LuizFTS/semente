@@ -157,8 +157,13 @@ def get_source(
     cache_ttl_days: float = 2.0,
     use_cache: bool = True,
     keep: Collection[str] = (),
+    target_dir: Path | None = None,
 ) -> Source:
-    """Local file or downloaded video. ``keep``: cached videos (by stem) that never expire."""
+    """Local file or downloaded video.
+
+    ``keep``: cached videos (by stem) that never expire. ``target_dir``: download there, as
+    ``video.*``, leaving the cache alone.
+    """
     if not is_url(value):
         path = Path(value).expanduser()
         if not path.is_file():
@@ -167,6 +172,8 @@ def get_source(
         return Source(path=path, id=local_id(path), title=path.stem, original=value)
 
     videos_dir = (cache_dir / "videos") if (use_cache and cache_dir is not None and cache_ttl_days > 0) else None
+    if target_dir is not None:
+        videos_dir = None
     meta_path: Path | None = None
     if videos_dir is not None:
         base = _url_cache_base(cache_dir, value)
@@ -211,16 +218,20 @@ def get_source(
     log(f"Baixando vídeo: {value}...")
     if videos_dir is not None:
         temp_dir = None
-        target_dir = videos_dir
+        folder = videos_dir
         stem = _url_cache_base(cache_dir, value).name
+    elif target_dir is not None:
+        temp_dir, folder, stem = None, target_dir, "video"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        _discard_partial(target_dir, stem)
     else:
         temp_dir = Path(tempfile.mkdtemp(prefix="semente-"))
-        target_dir = temp_dir
+        folder = temp_dir
         stem = "video"
 
     opts: dict[str, Any] = {
         "merge_output_format": "mp4",
-        "outtmpl": str(target_dir / f"{stem}.%(ext)s"),
+        "outtmpl": str(folder / f"{stem}.%(ext)s"),
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
@@ -234,7 +245,7 @@ def get_source(
     if progress is not None:
         opts["progress_hooks"] = [_hook]
     try:
-        info, path = _download(value, opts, log, progress, lambda: _discard_partial(target_dir, stem))
+        info, path = _download(value, opts, log, progress, lambda: _discard_partial(folder, stem))
     except BaseException:
         if temp_dir is not None:
             shutil.rmtree(temp_dir, ignore_errors=True)

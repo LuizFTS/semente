@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from engine.ai.clips import parse_hashtags
+from engine.ai.clips import read_hashtags
 from engine.ai.llm import Backend, Task, _ask, _number
 from engine.core.languages import LANGUAGES
 
@@ -56,17 +56,17 @@ Regras:
 - Sentido fiel ao original, sem acrescentar nada.
 - Forma usual do idioma para nomes e citações bíblicas.
 - Números escritos como se fala.
-- Traduza também as hashtags.
+- Traduza também todas as hashtags, em um texto só, separadas por vírgula, sem "#" e sem espaços dentro delas.
 
 Responda APENAS com JSON válido, neste formato:
-{{"posts": [{{"title": "...", "description": "...", "hashtags": ["#..."]}}]}}
+{{"posts": [{{"title": "...", "description": "...", "hashtags": "...,..."}}]}}
 """
 
 _INT, _TEXT = {"type": "integer"}, {"type": "string"}
 TRANSLATIONS = Task("translations", {"id": _INT, "text": _TEXT}, temperature=0.2)
 POSTS = Task(
     "posts",
-    {"title": _TEXT, "description": _TEXT, "hashtags": {"type": "array", "items": _TEXT}},
+    {"title": _TEXT, "description": _TEXT, "hashtags": _TEXT},
     temperature=0.2,
 )
 
@@ -170,7 +170,7 @@ def translate_post(
     prompt = POST_PROMPT.format(
         title=title,
         description=description,
-        hashtags=" ".join(hashtags),
+        hashtags=",".join(t.lstrip("#") for t in hashtags),
         language=target,
     )
     items = _ask(backend, prompt, POSTS, log)
@@ -179,5 +179,5 @@ def translate_post(
     item = items[0]
     new_title = _collapse(item["title"]) if isinstance(item.get("title"), str) else ""
     new_desc = _collapse(item["description"]) if isinstance(item.get("description"), str) else ""
-    new_tags = parse_hashtags(item.get("hashtags"))
+    new_tags = read_hashtags(item.get("hashtags"))
     return new_title or title, new_desc or description, new_tags or list(hashtags)

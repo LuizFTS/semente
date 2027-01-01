@@ -1,4 +1,4 @@
-"""Separate a transcript into clips and grade them with an LLM (Gemini or any OpenAI-compatible API)."""
+"""Separate a transcript into clips and grade them with an LLM (Gemini, OpenAI, Anthropic or a compatible server)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from engine.ai.clips import (
     extract_json,
     final_score,
     overlaps,
-    parse_hashtags,
+    read_hashtags,
     select_best,
     split_approved,
     strip_thinking,
@@ -113,10 +113,10 @@ PUBLISH_PROMPT = """Estes trechos de uma pregação vão ser publicados como ví
 Para cada trecho escreva, no idioma do trecho:
 - "title": título chamativo, claro e edificante, fiel ao que é dito, sem sensacionalismo, com até 70 caracteres.
 - "description": descrição inspiradora de uma ou duas frases.
-- "hashtags": de 3 a 5, como ["#pregacao", "#palavradedeus", "#fe"].
+- "hashtags": um texto só, com 35 a 45 hashtags separadas por vírgula, sem "#", sem repetir e sem espaços dentro delas, como "pregacao,palavradedeus,fe". Comece pelas mais específicas do trecho (assunto, livro e personagens da Bíblia, sentimento, necessidade de quem ouve) e termine com as mais gerais. Só as que têm relação com o que é dito.
 
 Responda APENAS com JSON válido, com um item para cada trecho:
-{{"posts": [{{"id": 1, "title": "Título", "description": "Descrição", "hashtags": ["#pregacao"]}}]}}
+{{"posts": [{{"id": 1, "title": "Título", "description": "Descrição", "hashtags": "pregacao,fe"}}]}}
 """
 
 RETRY = """
@@ -153,7 +153,7 @@ _ANSWER = {"type": "string", "enum": list(ANSWERS)}
 _ASKED = {f"{key}{n}": question for key, asked in QUESTIONS.items() for n, question in enumerate(asked, 1)}
 GRADE = Task("grades", {"id": _INT, "strong": _TEXT, "weak": _TEXT, **dict.fromkeys(_ASKED, _ANSWER)}, temperature=0.0)
 EDGES = Task("edges", {"id": _INT, "first": _INT, "last": _INT}, temperature=0.2)
-PUBLISH = Task("posts", {"id": _INT, "title": _TEXT, "description": _TEXT, "hashtags": {"type": "array", "items": _TEXT}})
+PUBLISH = Task("posts", {"id": _INT, "title": _TEXT, "description": _TEXT, "hashtags": _TEXT})
 
 
 class Backend(Protocol):
@@ -212,7 +212,7 @@ class OpenAIBackend:
         from openai import OpenAI
 
         self.name = settings.openai_model
-        self._temperature = settings.temperature
+        self._temperature: float | None = settings.temperature
         # Local models on long transcripts can be slow, so allow a generous timeout.
         self._client = OpenAI(
             base_url=api_base(settings.openai_base_url),
@@ -221,6 +221,7 @@ class OpenAIBackend:
         )
         self._format = 0
         self._max_tokens: int | None = None
+        self._raise_limit = True
 
     def close(self) -> None:
         """Drop the connection: local servers stop generating when the client goes away."""
@@ -229,11 +230,9 @@ class OpenAIBackend:
     def complete(self, prompt: str, task: Task) -> str:
         import openai
 
-        kwargs = dict(
-            model=self.name,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=self._temperature if task.temperature is None else task.temperature,
-        )
+        kwargs = dict(model=self.name, messages=[{"role": "user", "content": prompt}])
+        if self._temperature is not None:
+            kwargs["temperature"] = self._temperature if task.temperature is None else task.temperature
         formats = _response_formats(task)
         # What the server turns out to need is remembered for the next calls.
         while True:
@@ -245,6 +244,10 @@ class OpenAIBackend:
             try:
                 choice = self._client.chat.completions.create(**kwargs).choices[0]
             except openai.BadRequestError as exc:
+                if self._temperature is not None and "temperature" in str(exc):
+                    self._temperature = None  # models that think first only accept their own
+                    kwargs.pop("temperature")
+                    continue
                 if re.search(r"context (size|length|window)", str(exc), re.IGNORECASE):
                     raise RuntimeError(
                         "O texto não cabe no contexto do modelo. Diminua as letras da transcrição por pedido "
@@ -255,18 +258,136 @@ class OpenAIBackend:
                 self._format += 1
                 kwargs.pop("response_format")
                 continue
-            if getattr(choice, "finish_reason", None) == "length" and self._max_tokens is None:
+            if getattr(choice, "finish_reason", None) == "length" and self._raise_limit and self._max_tokens is None:
                 self._max_tokens = _LONG_ANSWER
                 continue
             return choice.message.content or ""
 
 
+# Always given to the clients: otherwise they would follow OPENAI_BASE_URL, which here is the local server.
+OPENAI_URL = "https://api.openai.com/v1"
+ANTHROPIC_URL = "https://api.anthropic.com"
+
+
+class AIError(RuntimeError):
+    """A problem with the AI already explained in plain words."""
+
+
+def _require_key(key: str | None, provider: str, variable: str) -> str:
+    if not key:
+        raise AIError(f"Falta a chave de API da {provider}. Informe-a em Configurações ou em {variable} no .env.")
+    return key
+
+
+@contextmanager
+def _explained(sdk, provider: str, model: str) -> Iterator[None]:
+    """Turn the errors of a provider's SDK (both share the same classes) into plain words."""
+    try:
+        yield
+    except sdk.APITimeoutError as exc:
+        raise AIError(f"A {provider} demorou demais para responder. Tente de novo.") from exc
+    except sdk.APIConnectionError as exc:
+        raise AIError(f"Não foi possível conectar à {provider}. Confira a internet.") from exc
+    except sdk.APIStatusError as exc:
+        code, text = exc.status_code, str(exc)
+        if code == 402 or re.search(r"insufficient_quota|credit balance", text):
+            message = f"A conta da {provider} está sem crédito. Adicione saldo no site da {provider}."
+        elif code == 401:
+            message = f"A {provider} recusou a chave de API. Confira se ela foi copiada inteira."
+        elif code == 403:
+            message = f"A chave da {provider} não tem permissão para usar o modelo “{model}”."
+        elif code == 404:
+            message = f"O modelo “{model}” não existe na {provider} ou não está liberado para a sua conta."
+        elif code == 429:
+            message = f"A {provider} atingiu o limite de uso da sua conta. Espere um pouco e tente de novo."
+        elif code >= 500:
+            message = f"A {provider} está instável agora (erro {code}). Tente de novo em alguns minutos."
+        else:
+            message = f"A {provider} respondeu com erro: {text[:300]}"
+        raise AIError(message) from exc
+
+
+class OpenAICloudBackend(OpenAIBackend):
+    """OpenAI's own API."""
+
+    def __init__(self, settings: Settings):
+        from openai import OpenAI
+
+        key = _require_key(settings.openai_cloud_api_key, "OpenAI", "OPENAI_CLOUD_API_KEY")
+        self.name = settings.openai_cloud_model
+        self._temperature = settings.temperature
+        self._client = OpenAI(base_url=OPENAI_URL, api_key=key, timeout=1800)
+        self._format = 0
+        self._max_tokens = None
+        self._raise_limit = False  # with no limit sent, an answer is only cut at the model's own maximum
+
+    def complete(self, prompt: str, task: Task) -> str:
+        import openai
+
+        with _explained(openai, "OpenAI", self.name):
+            return super().complete(prompt, task)
+
+    def models(self) -> list[str]:
+        """Models that answer text: the account also lists the ones for audio, images and so on."""
+        import openai
+
+        with _explained(openai, "OpenAI", self.name):
+            names = [m.id for m in self._client.models.list()]
+        other = re.compile(r"audio|realtime|image|transcribe|tts|search|instruct|live")
+        return sorted(n for n in names if re.match(r"gpt-|o\d", n) and not other.search(n))
+
+
+class AnthropicBackend:
+    # Includes what the model thinks before answering.
+    _MAX_TOKENS = 64_000
+
+    def __init__(self, settings: Settings):
+        key = _require_key(settings.anthropic_api_key, "Anthropic", "ANTHROPIC_API_KEY")
+        from anthropic import Anthropic
+
+        self.name = settings.anthropic_model
+        self._client = Anthropic(base_url=ANTHROPIC_URL, api_key=key)
+
+    def close(self) -> None:
+        self._client.close()
+
+    def complete(self, prompt: str, task: Task) -> str:
+        import anthropic
+
+        # No temperature: the API refuses it. Streaming keeps long answers from timing out.
+        with _explained(anthropic, "Anthropic", self.name):
+            with self._client.messages.stream(
+                model=self.name,
+                max_tokens=self._MAX_TOKENS,
+                messages=[{"role": "user", "content": prompt}],
+                output_config={"format": {"type": "json_schema", "schema": task.schema()}},
+            ) as stream:
+                reply = stream.get_final_message()
+        if reply.stop_reason == "refusal":
+            raise AIError(f"O modelo “{self.name}” recusou este texto. Tente outro modelo.")
+        if reply.stop_reason != "end_turn":
+            raise ValueError(f"resposta incompleta ({reply.stop_reason})")
+        return next((block.text for block in reversed(reply.content) if block.type == "text"), "")
+
+    def models(self) -> list[str]:
+        import anthropic
+
+        with _explained(anthropic, "Anthropic", self.name):
+            return sorted(m.id for m in self._client.models.list())
+
+
+_BACKENDS = {
+    "gemini": GeminiBackend,
+    "openai": OpenAIBackend,
+    "openai-cloud": OpenAICloudBackend,
+    "anthropic": AnthropicBackend,
+}
+
+
 def make_backend(settings: Settings) -> Backend:
-    if settings.backend == "gemini":
-        return GeminiBackend(settings)
-    if settings.backend == "openai":
-        return OpenAIBackend(settings)
-    raise ValueError(f"Backend não suportado: {settings.backend!r} (use 'gemini' ou 'openai')")
+    if settings.backend not in _BACKENDS:
+        raise ValueError(f"Backend não suportado: {settings.backend!r} (use {', '.join(_BACKENDS)})")
+    return _BACKENDS[settings.backend](settings)
 
 
 def check_backend(settings: Settings) -> dict:
@@ -279,7 +400,15 @@ def check_backend(settings: Settings) -> dict:
         return {"ok": True, "message": "Modo sem IA: nada para conectar.", "models": [], "seconds": 0.0}
     found: dict = {"ok": False, "message": "", "models": [], "seconds": 0.0}
     original = settings.openai_base_url
-    urls = [""]  # addresses to try; Gemini has a single one
+    urls = [""]  # addresses to try; cloud APIs have a single one
+    if settings.backend in ("openai-cloud", "anthropic"):
+        try:
+            found["models"] = make_backend(settings).models()
+        except AIError as exc:
+            # A restricted key may not list models and still answer: only the question below decides.
+            if getattr(exc.__cause__, "status_code", None) != 403:
+                found["message"] = str(exc)
+                return found
     if settings.backend == "openai":
         import httpx
 
@@ -321,7 +450,7 @@ def check_backend(settings: Settings) -> dict:
         except Exception as exc:
             if getattr(exc, "status_code", None) == 404 and url != urls[-1]:
                 continue
-            found["message"] = f"A IA respondeu com erro: {str(exc)[:300]}"
+            found["message"] = str(exc) if isinstance(exc, AIError) else f"A IA respondeu com erro: {str(exc)[:300]}"
             return found
     if url and url != original:
         found["base_url"] = url
@@ -521,7 +650,7 @@ def _write_posts(backend: Backend, clips: list[Clip], sentences: list[Sentence],
         for item, clip in _by_id(_ask(backend, prompt, PUBLISH, log), batch):
             clip.title = str(item.get("title") or "").strip() or clip.title
             clip.description = str(item.get("description") or "").strip()
-            clip.hashtags = parse_hashtags(item.get("hashtags"))
+            clip.hashtags = read_hashtags(item.get("hashtags"))
 
 
 def clips_cache_path(segments: list[dict], settings: Settings) -> Path:
@@ -530,7 +659,7 @@ def clips_cache_path(segments: list[dict], settings: Settings) -> Path:
         [
             settings.backend,
             settings.llm_model,
-            "graded-2",
+            "graded-3",  # raise it when the answers must be asked again
             round(settings.min_seconds, 2),
             round(settings.max_seconds, 2),
             settings.effective_chunk_chars,
@@ -655,8 +784,8 @@ def grade_clips(
 
             def grade_all(clips: list[Clip], start: float, end: float, what: str) -> None:
                 done = 0
-                # One at a time, small models don't mix up the clips. Gemini doesn't, and limits calls per minute.
-                size = 10 if settings.backend == "gemini" else 1
+                # One at a time, small models don't mix up the clips. Cloud models don't, and limit calls per minute.
+                size = 10 if settings.cloud_ai else 1
                 for batch in _batches(clips, sentences, settings.effective_chunk_chars, size):
                     step(start + done / len(clips) * (end - start), f"{what}: {done} de {len(clips)}")
                     graded.extend(_grade(backend, batch, sentences, log))

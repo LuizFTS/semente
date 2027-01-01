@@ -65,3 +65,29 @@ def test_select_best_by_score_without_overlaps():
 def test_select_best_keeps_order_without_scores():
     a, b = Clip(100, 140), Clip(0, 40)
     assert select_best([a, b], 2) == [a, b]
+
+
+def test_hashtags_fill_up_to_500_characters_without_repeating():
+    from engine.ai.clips import fit_hashtags, join_hashtags
+
+    many = ["#Fé", "#fé", "#fe"] + [f"#palavra{i}" for i in range(80)]
+    fitted = fit_hashtags(many)
+    text = join_hashtags(fitted)
+    assert text.startswith("#Fé, #fe, #palavra0, ") and 480 < len(text) <= 500
+    assert fit_hashtags(["#" + "x" * 499 + "y", "#fe"]) == ["#fe"]  # one that is too long doesn't block the rest
+    assert fit_hashtags(["graça de Deus"]) == ["#graçadeDeus"]
+
+
+def test_hashtags_from_the_ai_come_as_text_or_as_a_list():
+    from engine.ai.clips import read_hashtags
+
+    assert read_hashtags("graça de Deus,fe, #Fe") == ["#graçadeDeus", "#fe"]
+    assert read_hashtags(["#a1", "b2"]) == ["#a1", "#b2"] and read_hashtags("fe vida") == ["#fe", "#vida"]
+    assert read_hashtags(None) == []
+
+
+def test_hashtags_separated_by_commas_are_read_back():
+    from engine.ai.clips import join_hashtags
+
+    assert parse_hashtags("#fe, #vida eterna,,graça") == ["#fe", "#vida", "#eterna", "#graça"]
+    assert join_hashtags(["#fe", "#vida"]) == "#fe, #vida"

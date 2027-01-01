@@ -10,6 +10,7 @@ _CONFIG = (
     "GEMINI_",
     "GOOGLE_API_KEY",
     "OPENAI_",
+    "ANTHROPIC_",
     "WHISPER_",
     "USE_WHISPER_API",
     "SUBTITLE_",

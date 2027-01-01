@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -17,7 +18,8 @@ from engine.core.languages import LANGUAGES
 from engine.render.captions import Caption, Word, group_words
 
 PLAN_VERSION = 1
-MIN_CUT = 0.1  # shorter leftovers are dropped
+MIN_CUT = 0.04  # shorter leftovers, about one frame, are dropped
+MIN_PAUSE_CUT = 0.1  # an automatic cut shorter than this is not worth it
 MAX_ZOOM = 3.0
 
 
@@ -151,6 +153,7 @@ class EditPlan:
     captions_on: bool = True
     captions_max_words: int = 3
     captions_edited: bool = False
+    captions_fit: dict[str, Any] | None = None  # what the blocks were measured for; None = older rules
     style: SubtitleStyle | None = None  # None = use the global style
     grade: VideoGrade | None = None  # None = use the global grade
     volume_db: float = 0.0
@@ -226,6 +229,7 @@ class EditPlan:
             captions_on=bool(raw.get("captions_on", True)),
             captions_max_words=max(1, int(_num(raw.get("captions_max_words"), 3))),
             captions_edited=bool(raw.get("captions_edited")),
+            captions_fit=raw["captions_fit"] if isinstance(raw.get("captions_fit"), dict) else None,
             style=subtitles_from_dict(raw["style"]) if raw.get("style") else None,
             grade=grade_from_dict(raw["grade"]) if raw.get("grade") else None,
             volume_db=_num(raw.get("volume_db"), 0.0, -30.0, 20.0),
@@ -306,7 +310,7 @@ def normalize_cuts(cuts: list[Cut], duration: float | None = None) -> list[Cut]:
         end = min(cut.end, duration) if duration else cut.end
         if end - start < MIN_CUT:
             continue
-        if out and start - out[-1].end < 0.02:
+        if out and start - out[-1].end < 0.0005:
             out[-1].end = max(out[-1].end, end)
         else:
             out.append(Cut(start, end))
@@ -340,21 +344,30 @@ class Segment:
 class TimeMap:
     """Source time -> output time for a list of cuts.
 
-    With ``fps`` the cuts are aligned to whole frames, so audio and video of every piece have the
-    same length and captions don't drift as pieces accumulate.
+    Times are exact, so the sound is cut where the user asked to the millisecond. The picture can
+    only change on whole frames: ``frames`` gives the piece of video that goes with each segment.
     """
 
-    def __init__(self, cuts: list[Cut], fps: float | None = None):
+    def __init__(self, cuts: list[Cut]):
         self.segments: list[Segment] = []
         out = 0.0
         for cut in cuts:
-            start, end = cut.start, cut.end
-            if fps:
-                start = round(start * fps) / fps
-                end = start + max(1, round((cut.end - start) * fps)) / fps
-            self.segments.append(Segment(start, end, out))
-            out += end - start
+            self.segments.append(Segment(cut.start, cut.end, out))
+            out += cut.end - cut.start
         self.duration = out
+
+    def frames(self, fps: float) -> list[tuple[Segment, int]]:
+        """Video of every segment and its number of frames, which may be 0 in a very short one.
+
+        Joins go to the nearest output frame, counted from the start of the clip: picture and sound
+        never drift apart, no matter how many pieces there are.
+        """
+        pieces = []
+        for s in self.segments:
+            first, last = round(s.out * fps), round((s.out + s.duration) * fps)
+            start = max(0.0, round((s.start + first / fps - s.out) * fps) / fps)
+            pieces.append((Segment(start, start + (last - first) / fps, first / fps), last - first))
+        return pieces
 
     def to_output(self, t: float) -> float | None:
         """Output time of a source time, or ``None`` if that moment was removed."""
@@ -387,7 +400,12 @@ def frame_position(framing: Framing, t: float) -> tuple[float, float]:
     return kfs[-1].x, kfs[-1].y
 
 
-def plan_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False) -> list[Caption]:
+Fits = Callable[[list[str]], bool]
+
+
+def plan_captions(
+    plan: EditPlan, tmap: TimeMap, source_time: bool = False, fits: Fits | None = None
+) -> list[Caption]:
     """Captions that survive the cuts, in output time (or source time, for the live preview).
 
     A block crossing a removed range is split, and slivers of words at the edges are dropped.
@@ -397,7 +415,7 @@ def plan_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False) -> l
     if plan.translation and plan.translation.captions:
         from engine.edit.dubbing import translated_captions
 
-        captions = translated_captions(plan, tmap, source_time=source_time)
+        captions = translated_captions(plan, tmap, source_time=source_time, fits=fits)
     else:
         captions = []
         for seg in tmap.segments:
@@ -421,18 +439,18 @@ def plan_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False) -> l
     return [c for c in captions if c.end > c.start]
 
 
-def regroup(plan: EditPlan, max_words: int) -> None:
+def regroup(plan: EditPlan, max_words: int, fits: Fits | None = None) -> None:
     """Regroup the visible captions into blocks of ``max_words``, keeping every text correction."""
     hidden = [b for b in plan.captions if b.hidden]
     words = [Word(w.t0, w.t1, w.text) for b in plan.captions if not b.hidden for w in b.words]
-    plan.captions = sorted(blocks_from_words(words, max_words) + hidden, key=lambda b: b.words[0].t0)
+    plan.captions = sorted(blocks_from_words(words, max_words, fits) + hidden, key=lambda b: b.words[0].t0)
     plan.captions_max_words = max_words
 
 
-def blocks_from_words(words: list[Word], max_words: int) -> list[CaptionBlock]:
+def blocks_from_words(words: list[Word], max_words: int, fits: Fits | None = None) -> list[CaptionBlock]:
     return [
         CaptionBlock([CaptionWord(round(w.start, 3), round(w.end, 3), w.text) for w in group])
-        for group in group_words(words, max_words)
+        for group in group_words(words, max_words, fits=fits)
     ]
 
 
@@ -450,7 +468,7 @@ def remove_pauses(plan: EditPlan, silences: list[tuple[float, float]], keep: flo
         hi = b - keep * 0.4
         if b >= last - 0.05:
             lo, hi = a + ending, last
-        if hi - lo < MIN_CUT:
+        if hi - lo < MIN_PAUSE_CUT:
             continue
         before = sum(c.duration for c in plan.cuts)
         plan.cuts = remove_range(plan.cuts, lo, hi)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
 from engine.core.config import SubtitleStyle
@@ -76,6 +78,7 @@ def resolve_font_info(font_setting: str | None) -> tuple[str, list[Path]]:
     return font_setting.strip(), dirs
 
 
+@lru_cache(maxsize=32)
 def _measure_font(font_setting: str | None, font_size: int):
     """Load a Pillow font approximating libass metrics for width measurement."""
     from PIL import ImageFont
@@ -159,6 +162,23 @@ def _layout_caption(
     return max(16, int(font_size * shrink)), None
 
 
+def _base_sizes(style: SubtitleStyle, video_size: tuple[int, int]) -> tuple[int, int, float]:
+    """``(font_size, outline, max_text_width)`` in pixels."""
+    width, height = video_size
+    # PIL renders glyph em-box slightly differently from libass FontSize; ~1.12x matches closely.
+    font_size = max(16, int(round(height * style.size * 1.12)))
+    outline = max(1, int(round(font_size * style.stroke * 0.85)))
+    margin_h = max(24, int(round(width * 0.07)))
+    return font_size, outline, max(100.0, float(width - 2 * margin_h))
+
+
+def line_fits(style: SubtitleStyle, video_size: tuple[int, int]) -> Callable[[list[str]], bool]:
+    """Tell whether some words fit in a single line, as ``build_ass`` lays them out."""
+    font_size, outline, max_width = _base_sizes(style, video_size)
+    pop_scale = style.pop_scale if style.animate else 1.0
+    return lambda words: _layout_caption(words, style, font_size, outline, max_width, pop_scale)[1] is None
+
+
 def _format_dialogue_words(
     words: list[str],
     active_idx: int,
@@ -219,12 +239,9 @@ def build_ass(
     width, height = video_size
     font_name, fonts_dirs = resolve_font_info(style.font)
 
-    # PIL renders glyph em-box slightly differently from libass FontSize; ~1.12x matches closely.
-    font_size = max(16, int(round(height * style.size * 1.12)))
-    outline = max(1, int(round(font_size * style.stroke * 0.85)))
+    font_size, outline, max_text_width = _base_sizes(style, video_size)
     shadow = max(2, int(round(font_size * 0.06))) if style.shadow else 0
     margin_h = max(24, int(round(width * 0.07)))
-    max_text_width = max(100.0, float(width - 2 * margin_h))
     pop_scale = style.pop_scale if style.animate else 1.0
     # Alignment 5 = middle-center anchored at exact (width/2, height * style.position).
     pos_x = width // 2

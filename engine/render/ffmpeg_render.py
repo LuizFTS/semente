@@ -15,7 +15,7 @@ from engine.ai.clips import Clip
 from engine.core.config import Settings, VideoGrade
 from engine.edit.dubbing import check_ready
 from engine.edit.plan import EditPlan, Framing, Segment, TimeMap, frame_position, plan_captions
-from engine.edit.planner import plan_clip
+from engine.edit.planner import fits_for, plan_clip
 from engine.media.dub import dub_track
 from engine.media.probe import MAX_INLINE_GRAPH, VideoInfo, crop_box, ffmpeg_available, probe_video
 from engine.render.ass import write_ass
@@ -211,7 +211,7 @@ def render_plan(
     """Render the plan to a vertical MP4. ``proof`` makes a quick low-resolution copy to check it."""
     info = info or probe_video(video_path)
     fps = min(info.fps, 30.0) if proof else info.fps
-    tmap = TimeMap(plan.cuts, fps=fps)
+    tmap = TimeMap(plan.cuts)
     check_ready(plan, tmap, dub_folder)
 
     total = tmap.duration
@@ -238,24 +238,37 @@ def render_plan(
 
         inputs: list[str] = []
         chains: list[str] = []
-        joints: list[str] = []
+        pictures: list[str] = []
+        sounds: list[str] = []
         many = len(tmap.segments) > 1
-        for i, seg in enumerate(tmap.segments):
-            inputs += ["-ss", f"{seg.start:.6f}", "-t", f"{seg.duration:.6f}", "-i", str(video_path)]
-            crop = _crop_filter(info, plan.framing, seg, crop_w, crop_h)
-            chains.append(f"[{i}:v:0]setpts=PTS-STARTPTS,fps={fps:.6f},{crop},setsar=1[v{i}]")
-            joints.append(f"[v{i}]")
+        for i, (seg, (shown, count)) in enumerate(zip(tmap.segments, tmap.frames(fps), strict=True)):
+            start, end = min(seg.start, shown.start), max(seg.end, shown.end)
+            inputs += ["-ss", f"{start:.6f}", "-t", f"{end - start:.6f}", "-i", str(video_path)]
+            if count:
+                crop = _crop_filter(info, plan.framing, shown, crop_w, crop_h)
+                # Half a frame of tolerance: the times in the file are rounded too.
+                skip = max(0.0, shown.start - start - 0.5 / fps)
+                chains.append(
+                    f"[{i}:v:0]trim=start={skip:.6f},setpts=PTS-STARTPTS,fps={fps:.6f},"
+                    f"tpad=stop_mode=clone:stop=2,trim=end_frame={count},{crop},setsar=1[v{i}]"
+                )
+                pictures.append(f"[v{i}]")
             if keep_original:
-                audio = ["aresample=48000", "asetpts=PTS-STARTPTS"]
+                audio = [
+                    "aresample=48000",
+                    f"atrim=start={seg.start - start:.6f}:duration={seg.duration:.6f}",
+                    "asetpts=PTS-STARTPTS",
+                ]
                 if many:
-                    audio.append(f"afade=t=in:st=0:d={JOIN_FADE}")
-                    audio.append(f"afade=t=out:st={max(0.0, seg.duration - JOIN_FADE):.4f}:d={JOIN_FADE}")
+                    fade = min(JOIN_FADE, seg.duration / 3)
+                    audio.append(f"afade=t=in:st=0:d={fade:.4f}")
+                    audio.append(f"afade=t=out:st={seg.duration - fade:.4f}:d={fade:.4f}")
                 chains.append(f"[{i}:a:0]{','.join(audio)}[a{i}]")
-                joints.append(f"[a{i}]")
-        chains.append(
-            f"{''.join(joints)}concat=n={len(tmap.segments)}:v=1:a={int(keep_original)}[vc]"
-            + ("[ac]" if keep_original else "")
-        )
+                sounds.append(f"[a{i}]")
+        # Joined apart: together, every piece of sound would be stretched to whole frames.
+        chains.append(f"{''.join(pictures)}concat=n={len(pictures)}:v=1:a=0[vc]")
+        if keep_original:
+            chains.append(f"{''.join(sounds)}concat=n={len(sounds)}:v=0:a=1[ac]")
 
         if track is not None:
             dub_idx = len(tmap.segments)
@@ -277,7 +290,7 @@ def render_plan(
         zoom = f"1+{DYNAMIC_ZOOM}*min(1,on/{max(1, round(total * fps))})" if _uses_dynamic_zoom(plan, settings) else None
         # Before the captions, which keep their pure colors.
         video = _picture_filters(grade, crop_w, width, height, zoom, "bicubic" if proof else "lanczos")
-        captions = plan_captions(plan, tmap)
+        captions = plan_captions(plan, tmap, fits=fits_for(plan, settings))
         if captions:
             ass_path = tmp / "captions.ass"
             fonts = write_ass(ass_path, captions, (settings.width, settings.height), style)[-1]
@@ -304,6 +317,7 @@ def render_plan(
                 audio.append(f"volume={plan.volume_db:.1f}dB")
             if plan.normalize_audio:
                 audio += ["loudnorm=I=-14:TP=-1.5:LRA=11", "aresample=48000"]
+                audio.append(f"atrim=end={total:.4f}")  # loudnorm works in blocks and ends up to 0.1 s later
             fade_in, fade_out = min(settings.audio_fade_in, longest_fade), min(settings.audio_fade_out, longest_fade)
             if fade_in > 0.02:
                 audio.append(f"afade=t=in:st=0:d={fade_in:.3f}")
@@ -345,7 +359,7 @@ def render_frame(
 ) -> Path:
     """One frame exactly as the render will produce it (final fade aside). ``t`` is source time."""
     info = info or probe_video(video_path)
-    tmap = TimeMap(plan.cuts, fps=info.fps)
+    tmap = TimeMap(plan.cuts)
     out_t = tmap.to_output(t)
     if out_t is None:
         raise ValueError("Este momento foi removido do corte.")
@@ -361,7 +375,7 @@ def render_frame(
             f"crop={crop_w}:{crop_h}:{x}:{y}",
             *_picture_filters(grade, crop_w, settings.width, settings.height, zoom, "lanczos"),
         ]
-        captions = plan_captions(plan, tmap)
+        captions = plan_captions(plan, tmap, fits=fits_for(plan, settings))
         if captions:
             style = plan.style or settings.subtitles
             fonts = write_ass(tmp / "captions.ass", captions, (settings.width, settings.height), style)[-1]

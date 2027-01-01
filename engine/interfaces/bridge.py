@@ -21,20 +21,40 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from engine import __version__
-from engine.ai.clips import Clip, validate_clip
+from engine.ai.clips import Clip, parse_hashtags, validate_clip
 from engine.core import user_settings
+from engine.core.cache import prune_expired
 from engine.core.config import Settings, grade_from_dict, installed, subtitles_from_dict
-from engine.core.projects import ProjectStore, merge_clips, project_id
+from engine.core.package import export_project, import_project
+from engine.core.projects import (
+    READY,
+    ProjectStore,
+    merge_clips,
+    project_id,
+    project_title,
+    source_key,
+    write_json,
+)
 from engine.core.timeparse import format_time, parse_time
 from engine.edit.dubbing import place
 from engine.edit.localize import Job, complete
 from engine.edit.plan import CaptionBlock, CaptionWord, EditPlan, TimeMap, new_id, regroup, remove_pauses
-from engine.edit.planner import build_blocks, plan_clip, plan_framing, preview_ass
+from engine.edit.planner import (
+    build_blocks,
+    caption_fit,
+    fits_for,
+    plan_clip,
+    plan_framing,
+    preview_ass,
+    regroup_if_needed,
+)
 from engine.edit.sentences import state, sync_sentences
+from engine.interfaces.analysis_queue import Analysis, AnalysisQueue
 from engine.interfaces.cli import slugify, unique_path, write_metadata
 from engine.media.download import Source
 from engine.media.dub import dub_track
@@ -76,6 +96,10 @@ def settings_from_dict(raw: dict[str, Any] | None) -> Settings:
         openai_base_url=str(raw.get("openai_base_url", base.openai_base_url)).strip() or base.openai_base_url,
         openai_model=str(raw.get("openai_model", base.openai_model)).strip() or base.openai_model,
         openai_api_key=str(raw.get("openai_api_key", base.openai_api_key)).strip() or "none",
+        openai_cloud_api_key=str(raw.get("openai_cloud_api_key", base.openai_cloud_api_key) or "").strip() or None,
+        openai_cloud_model=str(raw.get("openai_cloud_model", base.openai_cloud_model)).strip() or base.openai_cloud_model,
+        anthropic_api_key=str(raw.get("anthropic_api_key", base.anthropic_api_key) or "").strip() or None,
+        anthropic_model=str(raw.get("anthropic_model", base.anthropic_model)).strip() or base.anthropic_model,
         chunk_chars=int(chunk) if chunk not in (None, "", 0) else None,
         temperature=float(raw.get("temperature", base.temperature)),
         use_whisper_api=bool(raw.get("use_whisper_api", base.use_whisper_api)),
@@ -101,6 +125,8 @@ def settings_from_dict(raw: dict[str, Any] | None) -> Settings:
         video_fade_out=max(0.0, float(raw.get("video_fade_out", base.video_fade_out))),
         dynamic_zoom=bool(raw.get("dynamic_zoom", base.dynamic_zoom)),
         progress_bar=bool(raw.get("progress_bar", base.progress_bar)),
+        pause_min=min(10.0, max(0.1, float(raw.get("pause_min", base.pause_min)))),
+        pause_keep=min(5.0, max(0.0, float(raw.get("pause_keep", base.pause_keep)))),
         render_engine=str(raw.get("render_engine", base.render_engine)).strip().lower() or "ffmpeg",
         video_encoder=str(raw.get("video_encoder", base.video_encoder)).strip().lower() or "auto",
         grade=grade,
@@ -128,15 +154,13 @@ _SAMPLE_TEXT = {
     "it": "Questa è la voce dei tuoi video.",
     "de": "Das ist die Stimme deiner Videos.",
 }
+_FOREVER = 36_500.0  # days: what is kept inside a project never expires
 _MOVIEPY_TRANSLATION_ERROR = "O motor MoviePy não faz tradução nem dublagem. Use o FFmpeg em Configurações."
 
 
 def _clip_from_payload(d: dict[str, Any]) -> Clip:
     start = parse_time(d["start"]) if isinstance(d["start"], str) else float(d["start"])
     end = parse_time(d["end"]) if isinstance(d["end"], str) else float(d["end"])
-    tags = d.get("hashtags") or []
-    if isinstance(tags, str):
-        tags = tags.split()
     return Clip(
         start=start,
         end=end,
@@ -144,12 +168,13 @@ def _clip_from_payload(d: dict[str, Any]) -> Clip:
         reason=str(d.get("reason") or "").strip(),
         score=float(d.get("score") or 0.0),
         description=str(d.get("description") or "").strip(),
-        hashtags=[t if str(t).startswith("#") else f"#{t}" for t in tags if str(t).strip()],
+        hashtags=parse_hashtags(d.get("hashtags")),
     )
 
 
 class BridgeServer:
-    """One heavy job at a time (analyze, render) plus quick requests that never wait for it."""
+    """The queue of analyses, one job of the editor at a time (render, translate, export) and quick
+    requests that wait for neither."""
 
     def __init__(self, out_stream, store: ProjectStore | None = None) -> None:
         self._out = out_stream
@@ -165,6 +190,10 @@ class BridgeServer:
         self._info: VideoInfo | None = None
         self._store = store or ProjectStore()
         self._project: dict[str, Any] | None = None
+        self._job_project = ""  # project the running job works on, which may not be the open one
+        self._enqueuing = threading.Lock()
+        self._queue_order = threading.Lock()
+        self._queue = AnalysisQueue(self._fetch, self._analyze, self._emit_queue, self._analysis_failed)
         self._state = threading.RLock()
         self._closing = threading.Event()
         self._quick = ThreadPoolExecutor(max_workers=3, thread_name_prefix="quick")
@@ -180,7 +209,12 @@ class BridgeServer:
             "list_projects": (self._quick, lambda _: {"projects": self._store.list()}),
             "open_project": (self._quick, self._open_project),
             "delete_project": (self._quick, self._delete_project),
+            "rename_project": (self._quick, self._rename_project),
             "save_work": (self._quick, self._save_work),
+            "enqueue": (self._quick, self._enqueue),
+            "queue": (self._quick, lambda _: {"items": self._queue.to_list()}),
+            "queue_retry": (self._quick, lambda r: self._queue.retry(str(r.get("item") or "")) or {}),
+            "queue_remove": (self._quick, lambda r: self._queue.remove(str(r.get("item") or "")) or {}),
             "plan_clip": (self._planner, self._plan_clip),
             "plan_framing": (self._planner, self._plan_framing),
             "plan_captions": (self._quick, self._plan_captions),
@@ -205,6 +239,10 @@ class BridgeServer:
 
     def log(self, *args, level: str = "info", **_kwargs) -> None:
         self.emit({"type": "log", "level": level, "message": " ".join(str(a) for a in args)})
+
+    def _emit_queue(self) -> None:
+        with self._queue_order:  # two workers report at the same time: the last event must be the newest
+            self.emit({"type": "queue", "items": self._queue.to_list()})
 
     def status(self, message: str) -> None:
         self.emit({"type": "status", "message": message})
@@ -234,6 +272,7 @@ class BridgeServer:
     def close(self) -> None:
         self._closing.set()
         self._cancel_event.set()
+        self._queue.close()
         self._quick.shutdown(wait=False, cancel_futures=True)
         self._planner.shutdown(wait=False, cancel_futures=True)
         self._cleanup_source()
@@ -264,8 +303,8 @@ class BridgeServer:
         if self._cancel_event.is_set():
             raise RuntimeError("Operação cancelada pelo usuário.")
 
-    def _cancellable(self, fn: Callable[[], Any]) -> Any:
-        """Run a blocking call that can't be interrupted (AI request), but stop waiting on cancel."""
+    def _cancellable(self, fn: Callable[[], Any], check: Callable[[], None]) -> Any:
+        """Run a blocking call that can't be interrupted (AI request), but stop waiting when ``check`` raises."""
         box: dict[str, Any] = {}
 
         def _target() -> None:
@@ -278,7 +317,7 @@ class BridgeServer:
         thread.start()
         while thread.is_alive():
             thread.join(0.2)
-            self._check_cancel()
+            check()
         if "error" in box:
             raise box["error"]
         return box["value"]
@@ -317,28 +356,57 @@ class BridgeServer:
         if self._is_busy():
             raise RuntimeError("Aguarde a tarefa atual terminar para abrir outro projeto.")
         project, transcript = self._store.load(str(req.get("project") or ""))
-        source = project["source"]
-        path = Path(source["path"])
+        if project.get("stage", READY) != READY:
+            raise RuntimeError("A análise deste projeto não terminou. Use “Continuar”.")
+        self._upgrade_project(project, transcript)
+        path = Path(project["source"]["path"])
         if not path.is_file():
             raise RuntimeError(
                 "O vídeo deste projeto não está mais no computador. Analise a mesma origem de novo: "
                 "seus cortes editados serão mantidos."
             )
-        with self._state:
-            self._cleanup_source()
-            self._source = Source(
-                path=path, id=source["id"], title=source.get("title", ""), original=source.get("original", "")
-            )
-            self._source_input = source.get("original", "")
-            self._info = probe_video(path)
-            self._duration = self._info.duration
-            self._project, self._transcript = project, transcript
-            self._transcript_cache_file = None
-            file = project.get("transcript_file")
-            self._transcript_file = Path(file) if file else None
+        self._load_project(project, transcript, probe_video(path))
         self._clean_dub_dir(project)
         self._emit_analyzed("", opened=True)
         return {}
+
+    def _upgrade_project(self, project: dict[str, Any], transcript: dict[str, Any]) -> None:
+        """Bring a project from an older version up to date: its video and the timing of its captions."""
+        from engine.media.align import ensure_aligned
+
+        settings = settings_from_dict(app_settings())
+        path = Path(project["source"]["path"])
+        if not self._store.has_video(project) and path.is_file() and path.parent == settings.cache_dir / "videos":
+            self._store.put_video(project, path, log=self.log)
+            path = Path(project["source"]["path"])
+        if not path.is_file():
+            return
+        if not transcript.get("aligned"):
+            self.status("Ajustando a legenda à voz. Isso só acontece na primeira vez...")
+            self.progress("open", None, "Ouvindo o áudio...", indeterminate=True)
+        aligned = ensure_aligned(transcript, path)
+        changed = aligned
+        plans = project.get("plans") or {}
+        for clip_id, raw in plans.items():
+            try:
+                plan = EditPlan.from_dict(raw)
+            except ValueError:
+                continue
+            # Captions arranged by hand stay, and the times of a translation follow the original words.
+            if aligned and not plan.captions_edited and plan.translation is None:
+                plan.captions_max_words = (plan.style or settings.subtitles).max_words
+                plan.captions = build_blocks(
+                    transcript["segments"], plan.start, plan.end, plan.captions_max_words, fits_for(plan, settings)
+                )
+                plan.captions_fit = caption_fit(plan, settings)
+            elif not regroup_if_needed(plan, settings):
+                continue
+            plans[clip_id] = plan.to_dict()
+            changed = True
+        if changed:
+            self._store.save(project, transcript)
+        self.progress("", 0.0)
+        self.status("Pronto")
 
     def _clean_dub_dir(self, project: dict[str, Any]) -> None:
         """Delete audio files directly inside the project's dub folder that no stored plan references."""
@@ -364,7 +432,21 @@ class BridgeServer:
         with self._state:
             if self._project is not None and self._project["id"] == pid:
                 raise RuntimeError("Este projeto está aberto. Abra outro antes de apagá-lo.")
-            self._store.delete(pid)
+            if self._queue.holds(pid):
+                raise RuntimeError("Este projeto está na fila. Cancele a análise antes de apagá-lo.")
+            if self._is_busy() and self._job_project == pid:
+                raise RuntimeError("Este projeto está em uso pela tarefa em andamento.")
+            restored = self._store.delete(pid)
+        self._queue.forget(pid)
+        return {"projects": self._store.list(), "restored": restored}
+
+    def _rename_project(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Give the project a name. An empty one brings the title of the video back."""
+        pid = str(req.get("project") or "")
+        name = " ".join(str(req.get("name") or "").split())[:200]
+        with self._state:
+            self._queue.rename(pid, name)
+            self._update_project(pid, lambda p: p.update(name=name))
         return {"projects": self._store.list()}
 
     def _save_work(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -443,13 +525,20 @@ class BridgeServer:
         """Redo the captions of a plan from the transcript, dropping manual caption edits."""
         _, _, segments = self._loaded()
         plan = EditPlan.from_dict(req["plan"])
-        blocks = build_blocks(segments, plan.start, plan.end, plan.captions_max_words)
-        return {"captions": [asdict(b) for b in blocks]}
+        settings = settings_from_dict(req.get("settings"))
+        fits = fits_for(plan, settings)
+        blocks = build_blocks(segments, plan.start, plan.end, plan.captions_max_words, fits)
+        return {"captions": [asdict(b) for b in blocks], "captions_fit": caption_fit(plan, settings)}
 
     def _plan_regroup(self, req: dict[str, Any]) -> dict[str, Any]:
         plan = EditPlan.from_dict(req["plan"])
-        regroup(plan, max(1, int(req.get("max_words") or 3)))
-        return {"captions": [asdict(b) for b in plan.captions], "captions_max_words": plan.captions_max_words}
+        settings = settings_from_dict(req.get("settings"))
+        regroup(plan, max(1, int(req.get("max_words") or 3)), fits_for(plan, settings))
+        return {
+            "captions": [asdict(b) for b in plan.captions],
+            "captions_max_words": plan.captions_max_words,
+            "captions_fit": caption_fit(plan, settings),
+        }
 
     def _plan_pauses(self, req: dict[str, Any]) -> dict[str, Any]:
         from engine.media.waveform import silences
@@ -457,8 +546,9 @@ class BridgeServer:
         source, info, segments = self._loaded()
         plan = EditPlan.from_dict(req["plan"])
         spoken = [(w.start, w.end) for w in words_between(segments, plan.start, plan.end)]
-        quiet = silences(source.path, plan.start, plan.end, spoken) if info.has_audio else []
-        removed = remove_pauses(plan, quiet)
+        settings = settings_from_dict(req.get("settings"))
+        quiet = silences(source.path, plan.start, plan.end, spoken, settings.pause_min) if info.has_audio else []
+        removed = remove_pauses(plan, quiet, keep=settings.pause_keep)
         return {"cuts": [asdict(c) for c in plan.cuts], "removed": removed}
 
     def _plan_ass(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -644,59 +734,172 @@ class BridgeServer:
         source, info, _ = self._loaded()
         start, end = float(req["start"]), float(req["end"])
         buckets = int(req.get("buckets") or 1000)
-        return {"peaks": audio_peaks(source.path, start, end, buckets) if info.has_audio else [0.0] * buckets}
+        if not info.has_audio:
+            return {"peaks": [0.0] * buckets, "top": 1.0}
+        peaks, top = audio_peaks(source.path, start, end, buckets, float(req.get("top") or 0) or None)
+        return {"peaks": peaks, "top": top}
 
     # ------------------------------------------------------------------
     # Handlers
     # ------------------------------------------------------------------
 
-    def _handle_analyze(self, req_id: str, req: dict[str, Any]) -> None:
-        source_str = str(req.get("source") or "").strip()
-        output_dir = Path(str(req.get("output_dir") or "output").strip())
-        if not source_str:
+    def _start_project(
+        self, value: str, start: float | None, end: float | None, request: dict[str, Any], settings: Settings
+    ) -> dict[str, Any]:
+        """The project of this video and period, created right away if there is none."""
+        from engine.media.download import is_url, local_id
+
+        value = value.strip()
+        path = Path(value).expanduser()
+        if not is_url(value) and path.is_file():
+            source_id, title = local_id(path), path.stem
+            pid = project_id(source_id, start, end)
+            if ffmpeg_available() and not self._store.exists(pid):
+                try:
+                    duration = probe_video(path).duration
+                except Exception as exc:
+                    raise ValueError(f"Este arquivo não é um vídeo que dê para abrir: {path.name}") from exc
+                if duration <= 0:
+                    raise ValueError(f"Este arquivo não é um vídeo que dê para abrir: {path.name}")
+        else:
+            # A local file that was already moved into a project is known by the path it had.
+            known = source_key(value) if is_url(value) else self._store.source_id(value)
+            if known is None:
+                raise FileNotFoundError(f"O arquivo não existe nem é uma URL: {value}")
+            source_id, title = known, value if is_url(value) else path.stem
+            pid = self._store.find(value, start, end) or project_id(source_id, start, end)
+        for name in ("videos", "transcripts", "clips"):  # left by older versions and by the command line
+            prune_expired(settings.cache_dir / name, settings.cache_ttl_days, self._store.video_stems())
+        if self._store.exists(pid):
+            try:
+                return self._store.load(pid)[0]
+            except ValueError as exc:
+                self.log(str(exc), level="warn")
+        project = {
+            "id": pid,
+            "source": {"path": "", "id": source_id, "title": title, "original": value},
+            "period": [start, end],
+            "request": request,
+            "stage": "download",
+            "duration": 0.0,
+            "clips": [],
+            "others": [],
+            "plans": {},
+        }
+        self._store.save(project)
+        return project
+
+    def _bring_video(
+        self, project: dict[str, Any], on_progress: Callable[[float, str], None], log: Callable[..., None]
+    ) -> None:
+        """Get the video of ``project`` into its folder, from wherever it is."""
+        from engine.media.download import get_source, is_url
+
+        store, info = self._store, project["source"]
+        value = str(info.get("original") or "")
+        if not store.has_video(project):
+            path = Path(info["path"]) if info.get("path") else None  # where an older version left it
+            if path is None or not path.is_file():
+                other = store.video_of(info["id"])
+                path = Path(other["path"]) if other else None
+            if path is None and not is_url(value):
+                path = Path(value).expanduser()
+            if path is None:
+                found = get_source(value, log=log, progress=on_progress, target_dir=store.folder(project["id"]))
+                info.update(title=found.title, path=str(found.path), file=found.path.name)
+                store.save(project)
+            else:
+                if not path.is_file():
+                    raise FileNotFoundError(f"O arquivo não existe nem é uma URL: {value}")
+                log(f"Guardando no projeto: {path}")
+                store.put_video(project, path, progress=on_progress, log=log)
+            with self._state:
+                # An autosave of the open project must not bring the old place back.
+                if self._project is not None and self._project["id"] == project["id"]:
+                    self._project["source"] = dict(info)
+
+    def _set_stage(self, project: dict[str, Any], stage: str, transcript: dict[str, Any] | None = None) -> None:
+        """Remember how far an unfinished analysis got. A finished project stays as it is."""
+        if project.get("stage", READY) != READY:
+            project["stage"] = stage
+            self._store.save(project, transcript)
+
+    def _enqueue(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Put an analysis in the queue. Its project exists from this moment on."""
+        source = str(req.get("source") or "").strip()
+        if not source:
             raise ValueError("Informe uma URL do YouTube ou um arquivo de vídeo local.")
         settings = settings_from_dict(req.get("settings"))
         if settings.min_seconds <= 0 or settings.max_seconds <= 0 or settings.min_seconds > settings.max_seconds:
             raise ValueError("Verifique as durações mínima e máxima.")
-        manual = req.get("manual")
+        manual = req.get("manual") or None
         manual_range: tuple[str, str] | None = None
         if manual and manual.get("start") and manual.get("end"):
             manual_range = (str(manual["start"]), str(manual["end"]))
             parse_time(manual_range[0])
             parse_time(manual_range[1])
 
-        range_req = req.get("range") or {}
-        range_start_raw = str(range_req.get("start") or "").strip()
-        range_end_raw = str(range_req.get("end") or "").strip()
-        range_start = parse_time(range_start_raw) if range_start_raw else None
-        range_end = parse_time(range_end_raw) if range_end_raw else None
-        if range_start is not None and range_end is not None and range_end <= range_start:
+        period = req.get("range") or {}
+        start_raw, end_raw = (str(period.get(k) or "").strip() for k in ("start", "end"))
+        start = parse_time(start_raw) if start_raw else None
+        end = parse_time(end_raw) if end_raw else None
+        if start is not None and end is not None and end <= start:
             raise ValueError("O fim do período da mensagem deve ser maior que o início.")
-
-        from engine.ai.llm import grade_clips
-        from engine.media.download import get_source
-        from engine.media.transcribe import cache_path, engine_label, transcribe
-
-        def on_download(pct: float, detail: str) -> None:
-            self._check_cancel()
-            self.progress("download", pct, detail)
-
-        self.status("Obtendo vídeo...")
-        self.progress("download", 0.0, "")
-        source = get_source(
-            source_str,
-            log=self.log,
-            progress=on_download,
-            keep=self._store.video_stems(),
-            cache_dir=settings.cache_dir,
-            cache_ttl_days=settings.cache_ttl_days,
-            use_cache=settings.use_cache,
-        )
-        self._check_cancel()
         if not ffmpeg_available():
             raise RuntimeError("FFmpeg não encontrado. Instale o FFmpeg completo e reabra o aplicativo.")
-        info = probe_video(source.path)
+
+        request = {"source": source, "manual": manual, "range": period or None}
+        with self._enqueuing:
+            project = self._start_project(source, start, end, request, settings)
+            item = Analysis(
+                project=project,
+                settings=settings,
+                output_dir=Path(str(req.get("output_dir") or "output").strip()),
+                source=source,
+                manual=manual_range,
+                period=(start, end),
+                request=request,
+            )
+            self._queue.add(item)
+        return {"id": item.id, "project": project["id"]}
+
+    def _item_log(self, item: Analysis) -> Callable[..., None]:
+        """Log that says which video it is about when there is more than one in the queue."""
+
+        def log(*args, level: str = "info", **_kwargs) -> None:
+            name = [f"[{item.title[:40]}]"] if len(self._queue.to_list()) > 1 else []
+            self.log(*name, *args, level=level)
+
+        return log
+
+    def _fetch(self, item: Analysis) -> None:
+        """First step of an analysis: the video inside the project."""
+
+        def on_progress(pct: float, detail: str) -> None:
+            item.check_cancel()
+            self._queue.report(item, "download", pct, detail)
+
+        self._queue.report(item, "download", status="Obtendo vídeo...")
+        self._bring_video(item.project, on_progress, self._item_log(item))
+        self._set_stage(item.project, "transcribe")
+
+    def _analyze(self, item: Analysis) -> None:
+        """Second step: transcript and suggested clips, saved in the project."""
+        from engine.ai.llm import grade_clips
+        from engine.media.align import ensure_aligned
+        from engine.media.transcribe import cache_path, engine_label, transcribe
+
+        log, report = self._item_log(item), partial(self._queue.report, item)
+        project, pid = item.project, item.project["id"]
+        path = Path(project["source"]["path"])
+        source = Source(
+            path=path, id=project["source"]["id"], title=project["source"].get("title") or "", original=item.source
+        )
+        # What is asked of Whisper and of the AI is kept with the project, for as long as it exists.
+        settings = replace(item.settings, cache_dir=self._store.folder(pid), cache_ttl_days=_FOREVER)
+        info = probe_video(path)
         duration = info.duration
+        range_start, range_end = item.period
 
         if range_start is not None and range_start >= duration:
             raise ValueError(
@@ -707,113 +910,157 @@ class BridgeServer:
         if range_start is not None or range_end is not None:
             r_s = format_time(range_start or 0.0)
             r_e = format_time(range_end if range_end is not None else duration)
-            self.log(f"Processando apenas o período selecionado: {r_s} → {r_e}")
+            log(f"Processando apenas o período selecionado: {r_s} → {r_e}")
 
-        self.status(f"Transcrevendo com {engine_label(settings)}...")
-        if settings.whisper_engine == "faster-whisper" and not settings.use_whisper_api:
-            self.progress("transcribe", 0.0, "Preparando áudio / modelo...")
-        else:
-            self.progress("transcribe", None, "Aguarde a transcrição...", indeterminate=True)
-
+        local = settings.whisper_engine == "faster-whisper" and not settings.use_whisper_api
+        report(
+            "transcribe",
+            detail="Preparando áudio / modelo..." if local else "Aguarde a transcrição...",
+            indeterminate=not local,
+            status=f"Transcrevendo com {engine_label(settings)}...",
+        )
+        cached = cache_path(source.id, settings, start=range_start, end=range_end)
+        if project.get("stage", READY) == READY and settings.use_cache and not cached.parent.is_dir():
+            write_json(cached, self._store.load(pid)[1])  # from a version that kept it elsewhere
         transcript = transcribe(
-            source.path,
+            path,
             source.id,
             settings,
-            log=self.log,
-            progress=lambda pct, det: self.progress("transcribe", pct, det),
+            log=log,
+            progress=lambda pct, det: report("transcribe", pct, det),
             start=range_start,
             end=range_end,
-            cancel_event=self._cancel_event,
+            cancel_event=item.cancel,
         )
-        transcript_file = output_dir / f"{slugify(source.title, 'video')}-transcricao.txt"
+        report("transcribe", detail="Ouvindo o áudio...", indeterminate=True, status="Ajustando a legenda à voz...")
+        if ensure_aligned(transcript, path) and settings.use_cache:
+            write_json(cached, transcript)
+        self._set_stage(project, "clips", transcript)
+        transcript_file = item.output_dir / f"{slugify(source.title, 'video')}-transcricao.txt"
         transcript_file.parent.mkdir(parents=True, exist_ok=True)
-        transcript_file.write_text(f"Origem: {source_str}\n{transcript['text']}\n", encoding="utf-8")
-        self.log(f"Transcrição salva em: {transcript_file}")
-        self._check_cancel()
+        transcript_file.write_text(f"Origem: {item.source}\n{transcript['text']}\n", encoding="utf-8")
+        log(f"Transcrição salva em: {transcript_file}")
+        item.check_cancel()
 
         others: list[Clip] = []
-        if manual_range is not None:
-            clip = Clip(parse_time(manual_range[0]), parse_time(manual_range[1]), title="Trecho manual")
+        if item.manual is not None:
+            clip = Clip(parse_time(item.manual[0]), parse_time(item.manual[1]), title="Trecho manual")
             problems = validate_clip(clip, duration, 0, float("inf"))
             if problems:
                 raise ValueError("; ".join(problems))
             proposals = [clip]
-            self.log(f"Trecho manual validado: {format_time(clip.start)} → {format_time(clip.end)}")
+            log(f"Trecho manual validado: {format_time(clip.start)} → {format_time(clip.end)}")
         else:
             no_ai = settings.backend == "none"
-            self.status("Escolhendo trechos..." if no_ai else f"Consultando IA ({settings.llm_model})...")
-            self.progress("llm", None, "Analisando a transcrição...", indeterminate=True)
+            report(
+                "llm",
+                detail="Analisando a transcrição...",
+                indeterminate=True,
+                status="Escolhendo trechos..." if no_ai else f"Consultando IA ({settings.llm_model})...",
+            )
             try:
                 proposals, others = self._cancellable(
                     lambda: grade_clips(
                         transcript["segments"],
                         settings,
                         duration=duration,
-                        log=self.log,
-                        progress=lambda pct, detail: self.progress("llm", pct, detail),
-                        cancel_event=self._cancel_event,
-                    )
+                        log=log,
+                        progress=lambda pct, detail: report("llm", pct, detail),
+                        cancel_event=item.cancel,
+                    ),
+                    item.check_cancel,
                 )
             except Exception as exc:
-                self._check_cancel()
+                item.check_cancel()
                 # Transcribing may have taken an hour: never throw it away because the AI is down.
                 message = f"A IA falhou, então os trechos foram escolhidos sem IA. Motivo: {str(exc)[:200]}"
-                self.log(message, level="warn")
-                self.emit({"type": "notice", "level": "warn", "message": message})
+                log(message, level="warn")
+                self.emit({"type": "notice", "level": "warn", "message": f"“{item.title}”: {message}"})
                 proposals, others = grade_clips(
-                    transcript["segments"], replace(settings, backend="none"), duration=duration, log=self.log
+                    transcript["segments"], replace(settings, backend="none"), duration=duration, log=log
                 )
             total = len(proposals) + len(others)
             if proposals:
-                self.log(f"{len(proposals)} de {total} trecho(s) com nota {settings.min_score:g} ou mais.")
+                log(f"{len(proposals)} de {total} trecho(s) com nota {settings.min_score:g} ou mais.")
             elif others:
-                self.log(
+                log(
                     f"Nenhum dos {total} trechos chegou à nota {settings.min_score:g}. "
                     f"A maior foi {max(c.score for c in others):g}. Veja todos em Propostas.",
                     level="warn",
                 )
             else:
-                self.log("Nenhum trecho válido encontrado. Adicione manualmente.", level="warn")
+                log("Nenhum trecho válido encontrado. Adicione manualmente.", level="warn")
+        item.check_cancel()
 
-        self.progress("llm", 100.0, f"Vídeo: {format_time(duration)}")
-        self.status("Análise concluída")
         clips = [{**c.to_dict(), "id": new_id(), "selected": True, "exact": False} for c in proposals]
         rejected = [{**c.to_dict(), "id": new_id(), "selected": True, "exact": False} for c in others]
-        pid = project_id(source.id, range_start, range_end)
-        plans: dict[str, Any] = {}
-        if self._store.exists(pid):
-            try:
-                previous, _ = self._store.load(pid)
-                plans = previous.get("plans") or {}
-                clips = merge_clips(previous.get("clips") or [], plans, clips)
-                plans = {c["id"]: plans[c["id"]] for c in clips if c["id"] in plans}
-            except ValueError as exc:
-                self.log(str(exc), level="warn")
         with self._state:
-            if self._source is not None and self._source.path != source.path:
-                self._cleanup_source()
-            self._source, self._source_input = source, source_str
-            self._info, self._duration = info, duration
-            self._transcript, self._transcript_file = transcript, transcript_file
-            self._transcript_cache_file = (
-                cache_path(source.id, settings, start=range_start, end=range_end) if settings.use_cache else None
-            )
-            self._project = {
-                "id": pid,
-                "source": {
-                    "path": str(source.path),
-                    "id": source.id,
-                    "title": source.title,
-                    "original": source.original,
-                },
+            # The user may have been editing this same project all along: start from how it is now.
+            is_open = self._project is not None and self._project["id"] == pid
+            plans: dict[str, Any] = {}
+            current = project
+            if project.get("stage", READY) == READY:
+                try:
+                    current = self._project if is_open else self._store.load(pid)[0]
+                    plans = current.get("plans") or {}
+                    clips = merge_clips(current.get("clips") or [], plans, clips)
+                    plans = {c["id"]: plans[c["id"]] for c in clips if c["id"] in plans}
+                except ValueError as exc:
+                    log(str(exc), level="warn")
+            finished = {
+                **current,
+                "source": project["source"],
+                "request": item.request,
+                "period": [range_start, range_end],
+                "stage": READY,
                 "duration": duration,
                 "transcript_file": str(transcript_file),
+                "transcript_cache": cached.relative_to(settings.cache_dir).as_posix() if settings.use_cache else "",
                 "clips": clips,
                 "others": rejected,
                 "plans": plans,
             }
-            self._store.save(self._project, transcript)
-        self._emit_analyzed(req_id)
+            self._store.save(finished, transcript)
+            if is_open:
+                self._load_project(finished, transcript, info)
+                self._emit_analyzed("")
+        self.emit(
+            {
+                "type": "project_ready",
+                "id": item.id,
+                "data": {
+                    "project": pid,
+                    "title": item.title,
+                    "clips": len(clips),
+                    "others": len(rejected),
+                    "open": is_open,
+                },
+            }
+        )
+
+    def _analysis_failed(self, item: Analysis) -> None:
+        self.log(f"Falha ao analisar “{item.title}”: {item.message}", level="error")
+        self.emit({"type": "notice", "level": "error", "message": f"“{item.title}”: {item.message}"})
+
+    def _load_project(self, project: dict[str, Any], transcript: dict[str, Any], info: VideoInfo) -> None:
+        """Make ``project`` the open one."""
+        source = project["source"]
+        path = Path(source["path"])
+        with self._state:
+            if self._source is not None and self._source.path != path:
+                self._cleanup_source()
+            self._source = Source(
+                path=path, id=source["id"], title=source.get("title") or "", original=source.get("original") or ""
+            )
+            self._source_input = source.get("original") or ""
+            self._info, self._duration = info, info.duration
+            self._project, self._transcript = project, transcript
+            # Corrections go there too: a new analysis starts from the corrected text.
+            cached = str(project.get("transcript_cache") or "")
+            file = self._store.folder(project["id"]) / cached
+            self._transcript_cache_file = file if cached and file.is_file() else None
+            text = project.get("transcript_file")
+            self._transcript_file = Path(text) if text else None
 
     def _emit_analyzed(self, req_id: str, opened: bool = False) -> None:
         """Send the whole project to the interface, after an analysis or when reopening it."""
@@ -825,6 +1072,7 @@ class BridgeServer:
                     "id": req_id,
                     "data": {
                         "project": project["id"],
+                        "title": project_title(project),
                         "opened": opened,
                         "source": project["source"],
                         "duration": project["duration"],
@@ -840,6 +1088,29 @@ class BridgeServer:
                     },
                 }
             )
+
+    def _file_progress(self, pct: float, detail: str) -> None:
+        self._check_cancel()
+        self.progress("project", pct, detail)
+
+    def _handle_export(self, req_id: str, req: dict[str, Any]) -> None:
+        path = Path(str(req.get("path") or ""))
+        if not path.name:
+            raise ValueError("Escolha onde salvar o projeto.")
+        pid = str(req.get("project") or "")
+        self._job_project = pid
+        self.status("Exportando o projeto...")
+        export_project(self._store, pid, path, app_settings(), progress=self._file_progress)
+        self.progress("project", 100.0, path.name)
+        self.status("Projeto exportado")
+        self.emit({"type": "exported", "id": req_id, "data": {"path": str(path)}})
+
+    def _handle_import(self, req_id: str, req: dict[str, Any]) -> None:
+        self.status("Importando o projeto...")
+        pid = import_project(self._store, Path(str(req.get("path") or "")), progress=self._file_progress)
+        self.progress("project", 100.0)
+        self.status("Projeto importado")
+        self.emit({"type": "imported", "id": req_id, "data": {"project": pid}})
 
     def _handle_update_transcript(self, req_id: str, req: dict[str, Any]) -> None:
         if self._transcript is None:
@@ -883,13 +1154,17 @@ class BridgeServer:
 
         # Clips whose captions weren't touched by hand follow the corrected transcript.
         plans: dict[str, Any] = {}
+        settings = settings_from_dict(app_settings())
         with self._state:
             if self._project is not None:
                 for clip_id, raw in (self._project.get("plans") or {}).items():
                     if raw.get("captions_edited"):
                         continue
                     plan = EditPlan.from_dict(raw)
-                    plan.captions = build_blocks(segments, plan.start, plan.end, plan.captions_max_words)
+                    plan.captions = build_blocks(
+                        segments, plan.start, plan.end, plan.captions_max_words, fits_for(plan, settings)
+                    )
+                    plan.captions_fit = caption_fit(plan, settings)
                     plans[clip_id] = plan.to_dict()
                 self._project.setdefault("plans", {}).update(plans)
                 self._store.save(self._project, self._transcript)
@@ -1032,9 +1307,7 @@ class BridgeServer:
                         video.close()
                 else:
                     assert plan is not None
-                    words = (plan.style or settings.subtitles).max_words
-                    if words != plan.captions_max_words:
-                        regroup(plan, words)
+                    regroup_if_needed(plan, settings)
                     clip.start, clip.end = plan.start, plan.end
                     render_plan(
                         source.path,
@@ -1097,8 +1370,6 @@ class BridgeServer:
                 self.emit({"type": "probe", "id": req_id, "data": asdict(info)})
             except Exception as exc:
                 self.emit({"type": "error", "id": req_id, "message": str(exc)})
-        elif cmd == "analyze":
-            self._run_job(req_id, cmd, lambda: self._handle_analyze(req_id, req))
         elif cmd == "update_transcript":
             try:
                 self._handle_update_transcript(req_id, req)
@@ -1106,6 +1377,10 @@ class BridgeServer:
                 self.emit({"type": "error", "id": req_id, "message": str(exc)})
         elif cmd == "translate":
             self._run_job(req_id, cmd, lambda: self._handle_translate(req_id, req))
+        elif cmd == "export_project":
+            self._run_job(req_id, cmd, lambda: self._handle_export(req_id, req))
+        elif cmd == "import_project":
+            self._run_job(req_id, cmd, lambda: self._handle_import(req_id, req))
         elif cmd == "render":
             self._run_job(req_id, cmd, lambda: self._handle_render(req_id, req))
         elif cmd == "cancel":

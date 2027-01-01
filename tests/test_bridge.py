@@ -2,6 +2,7 @@
 
 import json
 import queue
+import shutil
 import time
 from pathlib import Path
 
@@ -48,6 +49,13 @@ class Client:
             raise RuntimeError(event["error"])
         return event["data"]
 
+    def analyze(self, source, output_dir, settings, **extra):
+        """Queue an analysis, wait for it and open its project."""
+        self.ask("enqueue", source=str(source), output_dir=str(output_dir), settings=settings, **extra)
+        ready = self.wait("project_ready")["data"]
+        self.send("open_project", project=ready["project"])
+        return self.wait("analyzed")["data"]
+
 
 SETTINGS = {
     "min_score": 0,
@@ -74,10 +82,14 @@ def client(tmp_path, monkeypatch, segments):
 
 
 @pytest.fixture
+def sample_video(sample_video, tmp_path):
+    """Analyzing a local file moves it into the project: each test gets its own copy."""
+    return Path(shutil.copy2(sample_video, tmp_path / "pregacao.mp4"))
+
+
+@pytest.fixture
 def analyzed(client, sample_video, tmp_path):
-    client.send("analyze", source=str(sample_video), output_dir=str(tmp_path / "out"), settings=SETTINGS)
-    data = client.wait("analyzed")["data"]
-    client.wait("done")
+    data = client.analyze(sample_video, tmp_path / "out", SETTINGS)
     return data
 
 
@@ -157,14 +169,15 @@ def test_ai_failure_falls_back_to_offline_picker(client, sample_video, tmp_path,
         raise ConnectionError("servidor desligado")
 
     monkeypatch.setattr("engine.ai.llm.make_backend", offline)
-    client.send("analyze", source=str(sample_video), output_dir=str(tmp_path / "o"), settings={**SETTINGS, "backend": "openai"})
+    client.ask("enqueue", source=str(sample_video), output_dir=str(tmp_path / "o"), settings={**SETTINGS, "backend": "openai"})
     assert "servidor desligado" in client.wait("notice")["message"]
-    assert client.wait("analyzed")["data"]["proposals"]
+    assert client.wait("project_ready")["data"]["clips"]
 
 
 def test_cancel_only_frees_the_ui_when_the_job_stops(client, monkeypatch):
-    monkeypatch.setattr(client.server, "_handle_analyze", lambda *_: client.server._cancellable(lambda: time.sleep(5)))
-    job = client.send("analyze", source="x")
+    server = client.server
+    monkeypatch.setattr(server, "_handle_render", lambda *_: server._cancellable(lambda: time.sleep(5), server._check_cancel))
+    job = client.send("render")
     client.send("cancel")
     started = time.monotonic()
     kinds = []
@@ -194,8 +207,7 @@ def test_module_exposes_main():
 
 
 def test_clips_below_the_minimum_are_kept_apart_until_added(client, sample_video, tmp_path):
-    client.send("analyze", source=str(sample_video), output_dir=str(tmp_path / "o"), settings={**SETTINGS, "min_score": 10})
-    data = client.wait("analyzed")["data"]
+    data = client.analyze(sample_video, tmp_path / "o", {**SETTINGS, "min_score": 10})
     assert data["proposals"] == [] and data["others"]
     clip = data["others"][0]
     client.ask("save_work", project=data["project"], clips=[clip], others=[], plans={})

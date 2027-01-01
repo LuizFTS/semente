@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
@@ -112,13 +113,23 @@ def segment_words(segment: dict) -> list[Word]:
 
 
 _SENTENCE_END = re.compile(r"[.!?…:;]$")
+MAX_GAP = 0.3  # seconds of pause inside a caption
+MIN_SECONDS = 0.3  # shorter than this nobody reads it
+MAX_SECONDS = 1.5  # longer than this, the text on screen runs ahead of the voice
 
 
-def group_words(words: list[Word], max_words: int = 3, max_gap: float = 0.6) -> list[list[Word]]:
+def group_words(
+    words: list[Word],
+    max_words: int = 3,
+    max_gap: float = MAX_GAP,
+    max_seconds: float = MAX_SECONDS,
+    fits: Callable[[list[str]], bool] | None = None,
+) -> list[list[Word]]:
     """Split words into caption-sized groups.
 
-    A new group starts after ``max_words`` words, after a sentence ends or after a pause longer
-    than ``max_gap`` seconds.
+    A new group starts after ``max_words`` words, after a sentence ends, after a pause longer
+    than ``max_gap`` seconds, when the group would last more than ``max_seconds`` or when its
+    text no longer ``fits`` in one line.
     """
     groups: list[list[Word]] = []
     for w in words:
@@ -128,11 +139,39 @@ def group_words(words: list[Word], max_words: int = 3, max_gap: float = 0.6) -> 
             or len(last) >= max_words
             or w.start - last[-1].end > max_gap
             or _SENTENCE_END.search(last[-1].text)
+            or w.end - last[0].start > max_seconds + 1e-6
+            or (fits is not None and not fits([x.text for x in last] + [w.text]))
         ):
             groups.append([w])
         else:
             last.append(w)
-    return groups
+    return _join_flashes(groups, max_words, max_gap, max_seconds) if fits is not None else groups
+
+
+def _join_flashes(groups: list[list[Word]], max_words: int, max_gap: float, max_seconds: float) -> list[list[Word]]:
+    """Join the blocks that would only flash on screen, even if the text then takes two lines."""
+
+    def joins(a: list[Word], b: list[Word]) -> bool:
+        return (
+            len(a) + len(b) <= max_words
+            and b[0].start - a[-1].end <= max_gap
+            and b[-1].end - a[0].start <= max_seconds + 1e-6
+            and not _SENTENCE_END.search(a[-1].text)
+        )
+
+    out: list[list[Word]] = []
+    i = 0
+    while i < len(groups):
+        group = groups[i]
+        if group[-1].end - group[0].start < MIN_SECONDS - 1e-6:
+            if i + 1 < len(groups) and joins(group, groups[i + 1]):
+                group = group + groups[i + 1]
+                i += 1
+            elif out and joins(out[-1], group):
+                group = out.pop() + group
+        out.append(group)
+        i += 1
+    return out
 
 
 def words_between(segments: list[dict], start: float, end: float) -> list[Word]:
@@ -158,7 +197,8 @@ def build_captions(
         Word(max(0.0, w.start - clip_start), min(clip_end, w.end) - clip_start, w.text)
         for w in words_between(segments, clip_start, clip_end)
     ]
-    captions = [Caption(g[0].start, g[-1].end, g) for g in group_words(words, max_words, max_gap)]
+    groups = group_words(words, max_words, max_gap, max_seconds=float("inf"))
+    captions = [Caption(g[0].start, g[-1].end, g) for g in groups]
 
     # Close small gaps so captions don't flicker between words.
     for a, b in zip(captions, captions[1:], strict=False):

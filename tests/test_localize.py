@@ -403,7 +403,7 @@ def test_no_ai_raises_only_when_text_missing_and_skips_shortening(monkeypatch, t
     job = Job(plan=_make_plan([(0.0, 2.0, "Hello")]))
     with pytest.raises(
         RuntimeError,
-        match="Traduzir precisa de uma IA. Escolha Gemini ou um servidor em Configurações.",
+        match="Traduzir precisa de uma IA. Escolha uma IA local ou externa em Configurações.",
     ):
         complete([job], _settings(backend="none"), tmp_path, spoken="en")
     assert events == []

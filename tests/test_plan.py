@@ -58,16 +58,33 @@ def test_plan_tolerates_bad_values_but_not_an_empty_clip():
 
 
 def test_normalize_and_remove_range():
-    assert pairs(normalize_cuts([Cut(5, 9), Cut(0, 3), Cut(3.01, 4)], duration=8)) == [(0, 4), (5, 8)]
+    assert pairs(normalize_cuts([Cut(5, 9), Cut(0, 3), Cut(3.0002, 4)], duration=8)) == [(0, 4), (5, 8)]
     assert pairs(remove_range([Cut(0, 10)], 4, 6)) == [(0, 4), (6, 10)]
     assert pairs(remove_range([Cut(0, 4), Cut(6, 10)], 3, 7)) == [(0, 3), (7, 10)]
     assert pairs(remove_range([Cut(0, 10)], -1, 11)) == [(0, 10)]  # never leaves an empty clip
 
 
-def test_time_map_is_frame_aligned_and_skips_removed_parts():
-    tmap = TimeMap([Cut(1.003, 2.009), Cut(5.0, 6.0)], fps=25)
-    assert all((s.duration * 25) == pytest.approx(round(s.duration * 25)) for s in tmap.segments)
-    assert tmap.duration == pytest.approx(2.0, abs=0.05)
+def test_a_few_milliseconds_can_be_removed():
+    cuts = normalize_cuts(remove_range([Cut(0, 10)], 4.0, 4.005))
+    assert pairs(cuts) == [(0, 4.0), (4.005, 10)]
+    assert TimeMap(cuts).duration == pytest.approx(9.995)
+
+
+def test_frames_follow_the_exact_times_without_drifting():
+    cuts = [Cut(i + 0.003, i + 0.514) for i in range(40)] + [Cut(50.0, 50.01)]
+    tmap = TimeMap(cuts)
+    pieces = tmap.frames(30)
+    shown = 0
+    for seg, (video, count) in zip(tmap.segments, pieces, strict=True):
+        assert abs(shown / 30 - seg.out) <= 0.5 / 30 + 1e-9  # the join is the nearest frame
+        assert abs((video.start - seg.start) - (video.out - seg.out)) <= 0.5 / 30 + 1e-9  # in sync with the sound
+        shown += count
+    assert shown == round(tmap.duration * 30)
+
+
+def test_time_map_skips_removed_parts():
+    tmap = TimeMap([Cut(1.003, 2.009), Cut(5.0, 6.0)])
+    assert tmap.duration == pytest.approx(2.006)
     assert tmap.to_output(3.0) is None
     assert tmap.to_output(5.5) == pytest.approx(tmap.segments[1].out + 0.5)
 

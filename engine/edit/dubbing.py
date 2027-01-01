@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from engine.edit.plan import EditPlan, Sentence, TimeMap
+from engine.edit.plan import EditPlan, Fits, Sentence, TimeMap
 from engine.edit.sentences import state, sync_sentences
 from engine.render.captions import Caption, Word, approximate_words, group_words
 
@@ -29,8 +29,8 @@ class Placement:
 def _output_start(s: Sentence, tmap: TimeMap) -> float | None:
     """Output time of a sentence's first surviving moment, or None if removed.
 
-    Handles both sentences spanning a removed gap and frame-aligned cuts whose
-    segment start sits a few milliseconds after the sentence start.
+    Handles both sentences spanning a removed gap and cuts that start a few
+    milliseconds after the sentence does.
     """
     for seg in tmap.segments:
         if seg.end <= s.start:
@@ -134,7 +134,7 @@ def max_chars(s: Sentence, seconds: float) -> int:
     return max(1, int(seconds * CHARS_PER_SECOND))
 
 
-def _to_source_captions(words: list[Word], tmap: TimeMap, max_words: int) -> list[Caption]:
+def _to_source_captions(words: list[Word], tmap: TimeMap, max_words: int, fits: Fits | None = None) -> list[Caption]:
     """Map output-timed words into kept source segments, splitting captions at joins."""
     by_segment: list[tuple[int, Word]] = []
     for w in words:
@@ -158,16 +158,18 @@ def _to_source_captions(words: list[Word], tmap: TimeMap, max_words: int) -> lis
     chunk_seg = -1
     for seg_idx, word in by_segment:
         if chunk and seg_idx != chunk_seg:
-            captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(chunk, max_words))
+            captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(chunk, max_words, fits=fits))
             chunk = []
         chunk_seg = seg_idx
         chunk.append(word)
     if chunk:
-        captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(chunk, max_words))
+        captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(chunk, max_words, fits=fits))
     return captions
 
 
-def translated_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False) -> list[Caption]:
+def translated_captions(
+    plan: EditPlan, tmap: TimeMap, source_time: bool = False, fits: Fits | None = None
+) -> list[Caption]:
     """Captions for the translated track, in output time (or source time for the live preview)."""
     if not plan.translation:
         return []
@@ -188,9 +190,9 @@ def translated_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False
             else:
                 words = approximate_words({"start": p.start, "end": p.start + p.length, "text": s.text})
             if source_time:
-                captions.extend(_to_source_captions(words, tmap, max_words))
+                captions.extend(_to_source_captions(words, tmap, max_words, fits))
             else:
-                captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(words, max_words))
+                captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(words, max_words, fits=fits))
     else:
         for s in sentences:
             if not s.text.strip():
@@ -203,8 +205,8 @@ def translated_captions(plan: EditPlan, tmap: TimeMap, source_time: bool = False
                 continue
             words = approximate_words({"start": start, "end": start + duration, "text": s.text})
             if source_time:
-                captions.extend(_to_source_captions(words, tmap, max_words))
+                captions.extend(_to_source_captions(words, tmap, max_words, fits))
             else:
-                captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(words, max_words))
+                captions.extend(Caption(g[0].start, g[-1].end, g) for g in group_words(words, max_words, fits=fits))
 
     return captions
