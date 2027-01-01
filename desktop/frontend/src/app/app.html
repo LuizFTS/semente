@@ -2,7 +2,7 @@
   <app-titlebar
     [section]="sectionTitle()"
     [ready]="bridge.ready()"
-    [busy]="bridge.busy()"
+    [busy]="bridge.busy() || !!bridge.current()"
     [encoder]="bridge.encoder()" />
 
   @if (bridge.update(); as update) {
@@ -16,8 +16,8 @@
       <button class="btn btn-ghost btn-sm" [disabled]="bridge.updating()" (click)="bridge.update.set(null)">Depois</button>
       <button
         class="btn btn-cta btn-sm"
-        [disabled]="bridge.busy() || bridge.updating()"
-        [title]="bridge.busy() ? 'Espere a tarefa em andamento terminar' : ''"
+        [disabled]="bridge.busy() || bridge.queueActive() || bridge.updating()"
+        [title]="bridge.busy() || bridge.queueActive() ? 'Espere a tarefa em andamento terminar' : ''"
         (click)="bridge.restartToUpdate()">
         {{ bridge.updating() ? 'Reiniciando…' : 'Reiniciar e atualizar' }}
       </button>
@@ -93,9 +93,9 @@
     </main>
 
     <app-progress-dock
-      [status]="bridge.status()"
-      [busy]="bridge.busy()"
-      [progress]="bridge.progress()"
+      [status]="bridge.shownStatus()"
+      [busy]="bridge.busy() || !!bridge.current()"
+      [progress]="bridge.shownProgress()"
       [logs]="bridge.logs()"
       [showLogs]="compact() ? editorLogs() : showLogs()"
       (toggleLogs)="toggleLogs()"

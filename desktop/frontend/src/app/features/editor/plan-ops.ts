@@ -11,9 +11,12 @@ import type {
   SentenceTiming,
   Translation,
 } from '../../core/models/plan.models';
-import type { VideoGrade } from '../../core/models/studio.models';
+import type { SubtitleStyle, VideoGrade } from '../../core/models/studio.models';
 
-export const MIN_CUT = 0.1;
+/** Shorter leftovers, about one frame, are dropped. Same value in the engine. */
+export const MIN_CUT = 0.04;
+/** Smallest stretch that can be removed. */
+export const MIN_GAP = 0.001;
 /** Shortest clip that dragging the edges can produce. */
 export const MIN_CLIP = 1;
 export const DYNAMIC_ZOOM = 0.06;
@@ -81,6 +84,17 @@ export function restoreGap(cuts: Cut[], index: number): Cut[] {
     { start: cuts[index].start, end: cuts[index + 1].end },
     ...cuts.slice(index + 2),
   ];
+}
+
+/** Move one side of what was removed after cut `index`. */
+export function moveGap(cuts: Cut[], index: number, side: 'start' | 'end', t: number): Cut[] {
+  const before = cuts[index];
+  const after = cuts[index + 1];
+  if (!before || !after) return cuts;
+  const out = cuts.map((c) => ({ ...c }));
+  if (side === 'start') out[index].end = ms(clamp(t, before.start + MIN_CUT, after.start - MIN_GAP));
+  else out[index + 1].start = ms(clamp(t, before.end + MIN_GAP, after.end - MIN_CUT));
+  return out;
 }
 
 /** Warnings about moments that are still in the clip. */
@@ -634,4 +648,23 @@ export function sentenceStatus(
     }
   }
   return { label: 'ok', problem: false };
+}
+
+/** Whether the caption blocks no longer match the style. Blocks arranged by hand only follow the number of words. */
+export function captionsOutdated(
+  plan: Pick<EditPlan, 'captions_max_words' | 'captions_edited' | 'captions_fit'>,
+  style: Pick<SubtitleStyle, 'max_words' | 'size' | 'font' | 'uppercase'>,
+  video: { width: number; height: number }
+): boolean {
+  if (plan.captions_max_words !== style.max_words) return true;
+  if (plan.captions_edited) return false;
+  const fit = plan.captions_fit;
+  return (
+    !fit ||
+    fit.size !== style.size ||
+    (fit.font || '') !== (style.font || '') ||
+    fit.uppercase !== style.uppercase ||
+    fit.width !== video.width ||
+    fit.height !== video.height
+  );
 }

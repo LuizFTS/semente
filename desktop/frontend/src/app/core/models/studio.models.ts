@@ -34,6 +34,10 @@ export interface Settings {
   openai_base_url: string;
   openai_model: string;
   openai_api_key: string;
+  openai_cloud_api_key: string | null;
+  openai_cloud_model: string;
+  anthropic_api_key: string | null;
+  anthropic_model: string;
   chunk_chars: number | null;
   temperature: number;
   use_whisper_api: boolean;
@@ -59,6 +63,9 @@ export interface Settings {
   video_fade_out: number;
   dynamic_zoom: boolean;
   progress_bar: boolean;
+  /** Seconds: silences from this length on are removed, leaving this much air. */
+  pause_min: number;
+  pause_keep: number;
   render_engine: string;
   video_encoder: string;
   grade: VideoGrade;
@@ -97,7 +104,10 @@ export interface TranscriptSegment {
   start: number;
   end: number;
   text: string;
+  /** As it was when the project was opened. */
   originalText: string;
+  /** What the engine has stored. */
+  savedText: string;
 }
 
 export interface ProgressEvent {
@@ -131,6 +141,10 @@ export function defaultSettings(): Settings {
     openai_base_url: 'http://localhost:11434/v1',
     openai_model: 'qwen3:30b',
     openai_api_key: 'none',
+    openai_cloud_api_key: '',
+    openai_cloud_model: 'gpt-6.2-sol',
+    anthropic_api_key: '',
+    anthropic_model: 'claude-opus-5-6',
     chunk_chars: null,
     temperature: 0.7,
     use_whisper_api: false,
@@ -170,6 +184,8 @@ export function defaultSettings(): Settings {
     video_fade_out: 0.35,
     dynamic_zoom: true,
     progress_bar: false,
+    pause_min: 0.6,
+    pause_keep: 0.25,
     render_engine: 'ffmpeg',
     video_encoder: 'auto',
     grade: {

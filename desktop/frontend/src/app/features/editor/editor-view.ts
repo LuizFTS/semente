@@ -1,8 +1,9 @@
-import { Component, HostListener, OnInit, computed, viewChild } from '@angular/core';
+import { Component, HostListener, OnInit, computed, signal, viewChild } from '@angular/core';
 import { ClipItem } from '../../core/models/studio.models';
 import { BridgeService } from '../../core/services/bridge.service';
 import { formatClock } from '../../core/utils/time';
 import { IconComponent } from '../../shared/components/icon';
+import { StepperComponent } from '../../shared/components/stepper';
 import { EditorService } from './editor.service';
 import { InspectorComponent } from './inspector';
 import { clamp, clipEnd, clipStart, cutsDuration, openWarnings, toOutput } from './plan-ops';
@@ -12,7 +13,7 @@ import { TimelineComponent } from './timeline';
 @Component({
   selector: 'app-editor-view',
   standalone: true,
-  imports: [IconComponent, PreviewStageComponent, TimelineComponent, InspectorComponent],
+  imports: [IconComponent, StepperComponent, PreviewStageComponent, TimelineComponent, InspectorComponent],
   template: `
     @if (bridge.proposals().length === 0) {
       <div class="empty-state" style="margin: 26px 32px">
@@ -41,12 +42,40 @@ import { TimelineComponent } from './timeline';
             </button>
             <button
               class="btn btn-sm"
-              title="Tira os silêncios longos entre as falas"
+              [title]="'Tira os silêncios a partir de ' + pauseMs('pause_min') + ' ms entre as falas'"
               [disabled]="!editor.plan() || !!editor.working()"
               (click)="editor.removePauses()">
               <app-icon name="scissors" [size]="13" />
               Remover pausas
             </button>
+            <div class="ed-pop-wrap">
+              <button
+                class="btn btn-ghost btn-sm"
+                title="Ajustar o que conta como pausa"
+                aria-label="Ajustar o que conta como pausa"
+                [attr.aria-expanded]="pauseOptions()"
+                [class.on]="pauseOptions()"
+                (click)="pauseOptions.set(!pauseOptions())">
+                <app-icon name="sliders" [size]="13" />
+              </button>
+              @if (pauseOptions()) {
+                <div class="ed-pop">
+                  <label class="field-label">Remover pausas a partir de</label>
+                  <app-stepper [value]="pauseMs('pause_min')" [min]="100" [max]="10000" [step]="50" suffix="ms" (valueChange)="setPause('pause_min', $event)" />
+                  <label class="field-label">Deixar em cada uma</label>
+                  <app-stepper [value]="pauseMs('pause_keep')" [min]="0" [max]="5000" [step]="10" suffix="ms" (valueChange)="setPause('pause_keep', $event)" />
+                </div>
+              }
+            </div>
+            @if (selected().length > 1) {
+              <button
+                class="btn btn-sm"
+                title="Tira os silêncios longos de todos os cortes marcados. Dá para desfazer em cada corte"
+                [disabled]="!!editor.working()"
+                (click)="editor.removePausesFromSelected()">
+                Pausas dos {{ selected().length }} marcados
+              </button>
+            }
             @if (selected().length > 1 || !editor.clip()?.selected) {
               <button class="btn btn-sm" [disabled]="bridge.busy() || !editor.clip()" (click)="editor.render([editor.clipId()!])">
                 Renderizar só este
@@ -143,6 +172,7 @@ export class EditorViewComponent implements OnInit {
     () => ({ saved: 'Tudo salvo', saving: 'Salvando…', error: 'Não foi possível salvar' })[this.bridge.saveState()]
   );
   readonly clock = (t: number): string => formatClock(t);
+  readonly pauseOptions = signal(false);
 
   constructor(
     public bridge: BridgeService,
@@ -162,6 +192,14 @@ export class EditorViewComponent implements OnInit {
   needsReview(id: string): boolean {
     const plan = this.bridge.plans()[id];
     return !!plan && openWarnings(plan).length > 0;
+  }
+
+  pauseMs(key: 'pause_min' | 'pause_keep'): number {
+    return Math.round(this.bridge.settings()[key] * 1000);
+  }
+
+  setPause(key: 'pause_min' | 'pause_keep', value: number): void {
+    this.bridge.set({ [key]: value / 1000 });
   }
 
   toStart(): void {
@@ -190,6 +228,8 @@ export class EditorViewComponent implements OnInit {
     if (event.ctrlKey || event.metaKey) {
       if (key === 'z' && !event.shiftKey) this.editor.undo();
       else if (key === 'y' || key === 'z') this.editor.redo();
+      else if (key === 'arrowleft') step(-0.001);
+      else if (key === 'arrowright') step(0.001);
       else return;
     } else if (key === ' ') stage.toggle();
     else if (key === 'i') this.editor.trim('start', t, true);
@@ -199,6 +239,7 @@ export class EditorViewComponent implements OnInit {
     else if (key === 'arrowright') step(event.shiftKey ? 1 / 30 : 1);
     else if (key === 'escape') {
       this.editor.selection.set(null);
+      this.pauseOptions.set(false);
       stage.still.set(null);
     } else if (key === 'delete' || key === 'backspace') {
       const sel = this.editor.selection();

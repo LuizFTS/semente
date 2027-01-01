@@ -280,7 +280,7 @@
 .tl-ruler { position: relative; height: 19px; cursor: pointer; overflow: hidden; }
 .tl-tick { position: absolute; padding-left: 4px; border-left: 1px solid var(--line-strong); font-family: var(--mono); font-size: 10px; line-height: 19px; color: var(--text-muted); pointer-events: none; }
 .tl-audio { position: relative; height: 54px; background: var(--bg); border-radius: 4px; overflow: hidden; cursor: text; }
-.tl-audio > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tl-audio > svg { position: absolute; top: 0; height: 100%; }
 .tl-audio > svg path { fill: #5b6472; }
 .tl-out { position: absolute; top: 0; bottom: 0; background: rgba(12, 12, 14, 0.74); pointer-events: none; }
 .tl-gap {
@@ -297,6 +297,19 @@
   cursor: pointer;
 }
 .tl-gap:hover { color: var(--accent); }
+.tl-gap.active { box-shadow: inset 0 0 0 1px var(--accent); }
+.tl-gap > button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
+.tl-gap > button:hover { background: rgba(255, 255, 255, 0.1); }
+.tl-gap > i, .tl-selection > i { position: absolute; top: 0; bottom: 0; width: 6px; max-width: 40%; cursor: ew-resize; }
+.tl-gap > i.l, .tl-selection > i.l { left: 0; }
+.tl-gap > i.r, .tl-selection > i.r { right: 0; }
+.tl-gap > i:hover, .tl-selection > i:hover { background: var(--accent); }
+.tl-exact { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); }
+.tl-exact input[type="text"] { width: 92px; padding: 3px 6px; font-size: 11.5px; text-align: center; }
+.tl-exact input[type="text"].short { width: 58px; }
+.ed-pop-wrap { position: relative; margin-left: -6px; }
+.ed-pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: grid; gap: 6px; width: 220px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg-elevated); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+.ed-pop .field-label:not(:first-child) { margin-top: 6px; }
 .tl-warning { position: absolute; bottom: 0; height: 4px; background: var(--accent); }
 .tl-selection { position: absolute; top: 0; bottom: 0; display: grid; place-items: center; background: rgba(248, 113, 113, 0.28); border-inline: 1px solid var(--danger); }
 .tl-selection .btn { position: absolute; }
@@ -346,6 +359,10 @@
 .project-open { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 10px 6px; border: none; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .project-open:hover:not(:disabled) .project-title { color: var(--accent); }
 .project-open:disabled { opacity: 0.5; cursor: not-allowed; }
+.project-name { flex: 1; min-width: 0; margin: 8px 0; }
+.queue-row { display: flex; align-items: center; gap: 10px; padding: 10px 6px; border-top: 1px solid var(--line); }
+.queue-main { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.queue-row .bad { color: var(--danger); }
 .project-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

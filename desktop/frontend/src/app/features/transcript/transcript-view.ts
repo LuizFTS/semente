@@ -23,11 +23,10 @@ import { ToggleComponent } from '../../shared/components/toggle';
         <div class="action-buttons">
           @if (dirtyCount() > 0) {
             <span class="nav-badge tabular">{{ dirtyCount() }} alterada(s)</span>
-            <button class="btn btn-sm" (click)="revert()">Desfazer</button>
-            <button class="btn btn-cta btn-sm" (click)="save()">
-              <app-icon name="check" [size]="13" />
-              Salvar correções
-            </button>
+            <button class="btn btn-sm" title="Volta ao texto de quando o projeto foi aberto" (click)="revert()">Desfazer</button>
+          }
+          @if (bridge.transcriptSegments().length) {
+            <span class="muted">{{ unsaved() ? 'Salvando…' : 'Tudo salvo' }}</span>
           }
           <button class="btn btn-sm" (click)="openFolder.emit()">
             <app-icon name="folder" [size]="14" />
@@ -103,6 +102,8 @@ export class TranscriptViewComponent {
     () => this.bridge.transcriptSegments().filter((s) => s.text !== s.originalText).length
   );
 
+  readonly unsaved = computed(() => this.bridge.transcriptSegments().some((s) => s.text !== s.savedText));
+
   readonly visibleSegments = computed<TranscriptSegment[]>(() => {
     const q = this.search().trim().toLowerCase();
     const clip = this.filterToClip() ? this.activeClip : null;
@@ -120,24 +121,12 @@ export class TranscriptViewComponent {
   }
 
   onEdit(index: number, newText: string): void {
-    this.bridge.transcriptSegments.update((list) =>
+    this.bridge.editTranscript((list) =>
       list.map((s) => (s.index === index ? { ...s, text: newText } : s))
     );
   }
 
   revert(): void {
-    this.bridge.transcriptSegments.update((list) =>
-      list.map((s) => ({ ...s, text: s.originalText }))
-    );
-  }
-
-  async save(): Promise<void> {
-    const edits = this.bridge
-      .transcriptSegments()
-      .filter((s) => s.text !== s.originalText)
-      .map((s) => ({ index: s.index, text: s.text }));
-    if (edits.length > 0) {
-      await this.bridge.saveTranscriptEdits(edits);
-    }
+    this.bridge.editTranscript((list) => list.map((s) => ({ ...s, text: s.originalText })));
   }
 }

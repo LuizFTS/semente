@@ -5,7 +5,7 @@ import { BridgeService } from '../../core/services/bridge.service';
 import { formatTime, parseTime } from '../../core/utils/time';
 import { IconComponent } from '../../shared/components/icon';
 import { EditorService } from '../editor/editor.service';
-import { parseTags } from '../editor/inspector';
+import { joinTags, parseTags, tagsNote } from '../../core/utils/tags';
 import { TimeInputComponent } from '../../shared/components/time-input';
 import { ClipCardComponent } from './clip-card';
 import { ClipPreviewComponent } from './clip-preview';
@@ -143,12 +143,13 @@ import { ClipPreviewComponent } from './clip-preview';
               </div>
               <div class="field">
                 <label class="field-label">Hashtags</label>
-                <input
-                  type="text"
+                <textarea
+                  rows="5"
                   class="mono"
-                  placeholder="#pregacao #palavradedeus #shorts"
-                  [value]="clip.hashtags.join(' ')"
-                  (change)="edit({ hashtags: tags(value($event)) })" />
+                  placeholder="#pregacao, #palavradedeus, #shorts"
+                  [value]="join(clip.hashtags)"
+                  (change)="edit({ hashtags: tags(value($event)) })"></textarea>
+                <span class="field-hint tabular">{{ note(clip.hashtags) }}</span>
               </div>
               <p class="field-hint">As mudanças são salvas automaticamente.</p>
             </section>
@@ -186,6 +187,8 @@ export class ProposalsViewComponent implements OnInit {
   readonly start = signal('');
   readonly end = signal('');
   readonly tags = parseTags;
+  readonly join = joinTags;
+  readonly note = tagsNote;
   readonly toggled = signal<boolean | null>(null);
   /** Open from the start only when there is nothing else to see. */
   readonly showOthers = computed(() => this.toggled() ?? this.bridge.proposals().length === 0);

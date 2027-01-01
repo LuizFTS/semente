@@ -9,6 +9,7 @@ import {
   videoLanguageOptions,
 } from '../../core/models/studio.models';
 import { AiCheck, BridgeService } from '../../core/services/bridge.service';
+import { AI_MODES, AI_PROVIDERS, AiMode, aiMode, backendForMode } from '../../core/utils/ai-providers';
 import {
   buildVoiceOptions,
   shouldClearVoiceOnLanguageChange,
@@ -56,15 +57,15 @@ import { VoiceControl } from '../../shared/voice-control';
               <span class="panel-kicker">LLM</span>
             </div>
             <div class="segmented three">
-              @for (b of backends; track b.id) {
-                <button class="seg-btn" [class.active]="bridge.settings().backend === b.id" (click)="setBackend(b.id)">
-                  {{ b.label }}
+              @for (m of aiModes; track m.id) {
+                <button class="seg-btn" [class.active]="mode() === m.id" (click)="setMode(m.id)">
+                  {{ m.label }}
                 </button>
               }
             </div>
 
-            @switch (bridge.settings().backend) {
-              @case ('openai') {
+            @switch (mode()) {
+              @case ('local') {
                 <p class="field-hint" style="margin: 0 0 12px">
                   Qualquer servidor compatível com a API da OpenAI. Endereço comum de cada programa:
                   @for (s of localServers; track s.name) {
@@ -122,28 +123,45 @@ import { VoiceControl } from '../../shared/voice-control';
                   </div>
                 </div>
               }
-              @case ('gemini') {
+              @case ('external') {
+                <div class="field">
+                  <label class="field-label" for="ai-provider">Provedor</label>
+                  <select id="ai-provider" (change)="setAi({ backend: value($event) })">
+                    @for (p of aiProviders; track p.id) {
+                      <option [value]="p.id" [selected]="p.id === provider().id">{{ p.label }}</option>
+                    }
+                  </select>
+                </div>
                 <div class="grid-2">
                   <div class="field">
-                    <label class="field-label">Modelo Gemini</label>
-                    <input
-                      type="text"
-                      class="mono"
-                      [value]="bridge.settings().gemini_model"
-                      (change)="setAi({ gemini_model: value($event) })" />
-                  </div>
-                  <div class="field">
-                    <label class="field-label">Chave de API</label>
+                    <label class="field-label" for="ai-key">Chave de API</label>
                     <div class="input-group">
                       <input
+                        id="ai-key"
                         [type]="showKey() ? 'text' : 'password'"
                         class="mono"
-                        [value]="bridge.settings().gemini_api_key || ''"
-                        (change)="setAi({ gemini_api_key: value($event) })" />
-                      <button class="btn btn-sm" title="Mostrar ou esconder a chave" (click)="showKey.set(!showKey())">
+                        autocomplete="off"
+                        [value]="bridge.settings()[provider().key] || ''"
+                        (change)="setProvider('key', value($event))" />
+                      <button type="button" class="btn btn-sm" title="Mostrar ou esconder a chave" (click)="showKey.set(!showKey())">
                         <app-icon [name]="showKey() ? 'eye-off' : 'eye'" [size]="14" />
                       </button>
                     </div>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="ai-model">Modelo</label>
+                    <input
+                      id="ai-model"
+                      type="text"
+                      class="mono"
+                      list="ai-cloud-models"
+                      [value]="bridge.settings()[provider().model] || ''"
+                      (change)="setProvider('model', value($event))" />
+                    <datalist id="ai-cloud-models">
+                      @for (m of check()?.models ?? []; track m) {
+                        <option [value]="m"></option>
+                      }
+                    </datalist>
                   </div>
                 </div>
               }
@@ -155,14 +173,16 @@ import { VoiceControl } from '../../shared/voice-control';
               }
             }
 
-            @if (bridge.settings().backend !== 'none') {
-              <app-slider
-                label="Temperatura"
-                [min]="0"
-                [max]="1.5"
-                [step]="0.05"
-                [value]="bridge.settings().temperature"
-                (valueChange)="bridge.set({ temperature: $event })" />
+            @if (mode() !== 'none') {
+              @if (bridge.settings().backend !== 'anthropic') {
+                <app-slider
+                  label="Temperatura"
+                  [min]="0"
+                  [max]="1.5"
+                  [step]="0.05"
+                  [value]="bridge.settings().temperature"
+                  (valueChange)="bridge.set({ temperature: $event })" />
+              }
               <div class="ai-check">
                 <button class="btn" [disabled]="testing()" (click)="test()">
                   <app-icon name="refresh" [size]="13" />
@@ -217,7 +237,7 @@ import { VoiceControl } from '../../shared/voice-control';
             </div>
             <app-toggle
               label="Reaproveitar análises"
-              hint="Guarda vídeo, transcrição e propostas por 48 horas. Os vídeos dos seus projetos não expiram."
+              hint="Ao analisar o mesmo vídeo de novo, usa a transcrição e as notas guardadas no projeto. Desligue para refazer tudo."
               [checked]="bridge.settings().use_cache"
               (checkedChange)="bridge.set({ use_cache: $event })" />
             <app-toggle
@@ -556,11 +576,14 @@ export class SettingsViewComponent implements OnInit, OnDestroy {
 
   readonly check = signal<AiCheck | null>(null);
   readonly testing = signal(false);
-  readonly backends = [
-    { id: 'openai', label: 'IA local (servidor próprio)' },
-    { id: 'gemini', label: 'Google Gemini' },
-    { id: 'none', label: 'Sem IA' },
-  ];
+  readonly aiModes = AI_MODES;
+  readonly aiProviders = AI_PROVIDERS;
+  readonly mode = computed(() => aiMode(this.bridge.settings().backend));
+  readonly provider = computed(
+    () => AI_PROVIDERS.find((p) => p.id === this.bridge.settings().backend) ?? AI_PROVIDERS[0]
+  );
+  /** External provider to go back to after trying another option. */
+  private lastProvider?: string;
   readonly localServers = [
     { name: 'Ollama', url: 'http://localhost:11434/v1' },
     { name: 'LM Studio', url: 'http://localhost:1234/v1' },
@@ -639,13 +662,20 @@ export class SettingsViewComponent implements OnInit, OnDestroy {
     return Number(this.value(event).replace(/\D/g, '')) || null;
   }
 
-  setBackend(backend: string): void {
-    this.setAi({ backend });
+  setMode(mode: AiMode): void {
+    const s = this.bridge.settings();
+    if (this.mode() === 'external') this.lastProvider = s.backend;
+    this.setAi({ backend: backendForMode(mode, s, this.lastProvider) });
+  }
+
+  setProvider(field: 'key' | 'model', value: string): void {
+    this.setAi({ [this.provider()[field]]: value });
   }
 
   /** A previous test result says nothing about the new values. */
   setAi(patch: Partial<Settings>): void {
-    this.check.update((c) => ('openai_model' in patch && c ? { ...c, ok: false, message: 'Teste de novo com este modelo.' } : null));
+    const onlyModel = Object.keys(patch).every((key) => key.endsWith('_model'));
+    this.check.update((c) => (onlyModel && c ? { ...c, ok: false, message: 'Teste de novo com este modelo.' } : null));
     if ('gemini_api_key' in patch) this.voice.clearTest();
     this.bridge.set(patch);
   }

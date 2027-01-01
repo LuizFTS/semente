@@ -92,6 +92,14 @@ export interface PlanWarning {
   message: string;
 }
 
+export interface CaptionFit {
+  size: number;
+  font: string | null;
+  uppercase: boolean;
+  width: number;
+  height: number;
+}
+
 export interface EditPlan {
   version: number;
   clip_id: string;
@@ -101,6 +109,8 @@ export interface EditPlan {
   captions_on: boolean;
   captions_max_words: number;
   captions_edited: boolean;
+  /** What the blocks were measured for. Missing in plans saved before it existed. */
+  captions_fit?: CaptionFit | null;
   /** null = follow the global style. */
   style: SubtitleStyle | null;
   grade: VideoGrade | null;
@@ -121,6 +131,37 @@ export interface VideoInfo {
   has_audio: boolean;
 }
 
+export interface TimeRange {
+  start: string;
+  end: string;
+}
+
+/** An analysis in the queue. */
+export interface QueueItem {
+  id: string;
+  project: string;
+  title: string;
+  state: 'waiting' | 'fetching' | 'fetched' | 'analyzing' | 'error';
+  status: string;
+  stage: string;
+  percent: number;
+  detail: string;
+  indeterminate: boolean;
+  /** What went wrong, when it failed. */
+  message: string;
+}
+
+export interface ReadyProject {
+  /** Id of the queue item. */
+  item: string;
+  project: string;
+  title: string;
+  clips: number;
+  others: number;
+  /** It was already open, and was updated on screen. */
+  open: boolean;
+}
+
 export interface ProjectSummary {
   id: string;
   title: string;
@@ -130,5 +171,12 @@ export interface ProjectSummary {
   clips: number;
   rendered: number;
   available: boolean;
+  /** Bytes of the video. */
   size: number;
+  /** 'ready', or the step an unfinished analysis was in. */
+  stage: string;
+  /** What was asked, to continue an unfinished analysis. */
+  request: { source: string; manual: TimeRange | null; range: TimeRange | null } | null;
+  /** Where a video moved into the project goes back to when it is deleted. */
+  returns_to: string;
 }

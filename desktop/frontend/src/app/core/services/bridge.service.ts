@@ -1,6 +1,6 @@
-import { Injectable, NgZone, signal } from '@angular/core';
+import { Injectable, NgZone, computed, signal } from '@angular/core';
 import { ToastItem } from '../../shared/components/toast';
-import { EditPlan, ProjectSummary, Translation, VideoInfo } from '../models/plan.models';
+import { EditPlan, ProjectSummary, QueueItem, ReadyProject, Translation, VideoInfo } from '../models/plan.models';
 import {
   AppInfo,
   ClipItem,
@@ -13,6 +13,9 @@ import {
   defaultSettings,
   toClipItem,
 } from '../models/studio.models';
+
+import { exportName } from '../utils/projects';
+import { currentItem, isActive } from '../utils/queue';
 
 export interface RenderItem {
   clip: ClipItem;
@@ -34,6 +37,7 @@ export interface UpdateInfo {
 
 interface AnalyzedData {
   project?: string;
+  title?: string;
   opened?: boolean;
   duration?: number;
   video?: VideoInfo;
@@ -53,10 +57,13 @@ declare global {
           GetAppInfo(): Promise<AppInfo>;
           Invoke(cmd: string, payload: Record<string, unknown>): Promise<Record<string, unknown>>;
           DefaultOutputDir(): Promise<string>;
-          Analyze(req: unknown): Promise<void>;
           Render(req: unknown): Promise<void>;
           Translate(req: unknown): Promise<void>;
           UpdateTranscript(edits: Array<{ index: number; text: string }>): Promise<void>;
+          ExportProject(project: string, path: string): Promise<void>;
+          ImportProject(path: string): Promise<void>;
+          PickExportFile(name: string): Promise<string>;
+          PickProjectFile(): Promise<string>;
           Cancel(): Promise<void>;
           PickVideoFile(): Promise<string>;
           PickFolder(current: string): Promise<string>;
@@ -79,7 +86,17 @@ declare global {
 @Injectable({ providedIn: 'root' })
 export class BridgeService {
   readonly ready = signal(false);
+  /** A job of the editor is running: render, translation, export. The queue doesn't count. */
   readonly busy = signal(false);
+  readonly queue = signal<QueueItem[]>([]);
+  readonly queueActive = computed(() => this.queue().some(isActive));
+  /** What the progress bar shows: the job of the editor, or else the queue. */
+  readonly current = computed(() => (this.busy() ? null : currentItem(this.queue())));
+  readonly shownStatus = computed(() => {
+    const item = this.current();
+    return item ? `${item.title}: ${item.status}` : this.status();
+  });
+  readonly shownProgress = computed<ProgressEvent>(() => this.current() ?? this.progress());
   readonly encoder = signal('detectando...');
   readonly version = signal('');
   /** Optional engines found on this computer, by the name used in the settings. */
@@ -118,6 +135,8 @@ export class BridgeService {
   readonly projectOpened = signal(0);
   /** Plain callback so rapid consecutive `translated` events are never coalesced by a signal. */
   onTranslated?: (clipId: string, translation: Translation) => void;
+  /** An analysis finished; the app decides whether to show it right away. */
+  onProjectReady?: (ready: ReadyProject) => void;
   readonly saveState = signal<'saved' | 'saving' | 'error'>('saved');
   readonly analyzedSource = signal('');
   readonly sourcePath = signal('');
@@ -127,9 +146,15 @@ export class BridgeService {
   private settingsLoaded = false;
   private settingsTimer?: ReturnType<typeof setTimeout>;
   private workTimer?: ReturnType<typeof setTimeout>;
+  private transcriptTimer?: ReturnType<typeof setTimeout>;
+  /** Corrections on their way to the engine, and who waits for them. */
+  private sentTexts = new Map<number, string>();
+  private transcriptStored?: () => void;
   private readonly changedPlans = new Set<string>();
   private unsubs: Array<() => void> = [];
   private listenersReady = false;
+  /** Project just imported, opened as soon as the job is over. */
+  private openWhenFree = '';
 
   constructor(private zone: NgZone) {}
 
@@ -184,6 +209,16 @@ export class BridgeService {
           const evt = (raw || {}) as { message?: string };
           this.zone.run(() => this.pushToast('err', evt.message || ''));
         }),
+        rt.EventsOn('bridge:queue', (raw) => {
+          const items = (raw as { items?: QueueItem[] })?.items || [];
+          this.zone.run(() => this.setQueue(items));
+        }),
+        rt.EventsOn('bridge:project_ready', (raw) => {
+          const evt = (raw || {}) as { id?: string; data?: Omit<ReadyProject, 'item'> };
+          this.zone.run(() => {
+            if (evt.data) this.onProjectReady?.({ ...evt.data, item: evt.id || '' });
+          });
+        }),
         rt.EventsOn('bridge:analyzed', (raw) => {
           const evt = (raw || {}) as { data?: AnalyzedData };
           this.zone.run(() => {
@@ -207,12 +242,13 @@ export class BridgeService {
         rt.EventsOn('bridge:transcript_updated', (raw) => {
           const evt = (raw || {}) as { data?: { count?: number; plans?: Record<string, EditPlan> } };
           this.zone.run(() => {
-            const count = Number(evt.data?.count || 0);
             if (evt.data?.plans) this.plans.update((p) => ({ ...p, ...evt.data!.plans }));
+            const sent = this.sentTexts;
+            this.sentTexts = new Map();
             this.transcriptSegments.update((list) =>
-              list.map((s) => ({ ...s, originalText: s.text }))
+              list.map((s) => (sent.has(s.index) ? { ...s, savedText: sent.get(s.index)! } : s))
             );
-            this.pushToast('ok', `Transcrição atualizada (${count} trecho(s) salvo(s)).`);
+            this.transcriptStored?.();
           });
         }),
         rt.EventsOn('bridge:rendered', (raw) => {
@@ -239,7 +275,22 @@ export class BridgeService {
         rt.EventsOn('bridge:done', () => {
           this.zone.run(() => {
             this.busy.set(false);
+            void this.loadProjects();
+            const imported = this.openWhenFree;
+            this.openWhenFree = '';
+            if (imported) void this.openProject(imported);
           });
+        }),
+        rt.EventsOn('bridge:exported', (raw) => {
+          const path = (raw as { data?: { path?: string } })?.data?.path || '';
+          this.zone.run(() => {
+            this.pushToast('ok', `Projeto exportado: ${path}`);
+            void this.openFolder(path);
+          });
+        }),
+        rt.EventsOn('bridge:imported', (raw) => {
+          const id = (raw as { data?: { project?: string } })?.data?.project || '';
+          this.zone.run(() => (this.openWhenFree = id));
         })
       );
     }
@@ -272,6 +323,7 @@ export class BridgeService {
           this.settings.set(this.mergeSettings(loaded));
           this.settingsLoaded = true;
         }
+        this.setQueue((await this.invoke<{ items: QueueItem[] }>('queue')).items);
         await this.loadProjects();
       }
     } catch {
@@ -365,18 +417,58 @@ export class BridgeService {
     }
   }
 
+  private setQueue(items: QueueItem[]): void {
+    const before = this.queue();
+    this.queue.set(items);
+    // A project was created, got its video, stopped or finished: the list has news.
+    const key = (list: QueueItem[]): string => list.map((i) => i.id + i.state).join();
+    if (key(before) !== key(items)) void this.loadProjects();
+  }
+
+  async renameProject(id: string, name: string): Promise<void> {
+    try {
+      this.projects.set((await this.invoke<{ projects: ProjectSummary[] }>('rename_project', { project: id, name })).projects);
+      if (id === this.projectId()) this.projectTitle.set(this.projects().find((p) => p.id === id)?.title ?? name);
+    } catch (err) {
+      this.pushToast('err', `O nome não foi salvo: ${(err as Error).message}`);
+    }
+  }
+
+  /** The first time, an older project takes some seconds to have its captions aligned. */
   async openProject(id: string): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
     try {
       await this.flushWork();
       await this.invoke('open_project', { project: id });
     } catch (err) {
       this.pushToast('err', (err as Error).message);
+    } finally {
+      this.busy.set(false);
     }
+  }
+
+  async continueProject(p: ProjectSummary): Promise<void> {
+    if (p.request) await this.analyze(p.request.source, p.request.manual, p.request.range);
+  }
+
+  async exportProject(p: ProjectSummary): Promise<void> {
+    const path = this.api ? await this.api.PickExportFile(exportName(p.title)) : '';
+    if (!path) return;
+    await this.flushWork();
+    await this.startJob('Exportando o projeto...', 'project', () => this.api!.ExportProject(p.id, path));
+  }
+
+  async importProject(): Promise<void> {
+    const path = this.api ? await this.api.PickProjectFile() : '';
+    if (path) await this.startJob('Importando o projeto...', 'project', () => this.api!.ImportProject(path));
   }
 
   async deleteProject(id: string): Promise<void> {
     try {
-      this.projects.set((await this.invoke<{ projects: ProjectSummary[] }>('delete_project', { project: id })).projects);
+      const r = await this.invoke<{ projects: ProjectSummary[]; restored: string }>('delete_project', { project: id });
+      this.projects.set(r.projects);
+      this.pushToast('ok', r.restored ? `Projeto apagado. O vídeo voltou para ${r.restored}` : 'Projeto apagado.');
     } catch (err) {
       this.pushToast('err', (err as Error).message);
     }
@@ -386,7 +478,7 @@ export class BridgeService {
     clearTimeout(this.workTimer);
     this.changedPlans.clear();
     this.projectId.set(d.project || '');
-    this.projectTitle.set(d.source?.title || '');
+    this.projectTitle.set(d.title || d.source?.title || '');
     this.video.set(d.video || null);
     this.videoDuration.set(Number(d.duration || 0));
     this.transcriptFile.set(d.transcript_file || '');
@@ -400,6 +492,7 @@ export class BridgeService {
         end: Number(seg.end || 0),
         text: String(seg.text || ''),
         originalText: String(seg.text || ''),
+        savedText: String(seg.text || ''),
       }))
     );
     this.plans.set(d.plans || {});
@@ -470,6 +563,7 @@ export class BridgeService {
   }
 
   async flushWork(): Promise<void> {
+    await this.flushTranscript();
     clearTimeout(this.workTimer);
     const project = this.projectId();
     if (!project || this.saveState() === 'saved') return;
@@ -488,14 +582,30 @@ export class BridgeService {
 
   // --- Jobs ----------------------------------------------------------------------------------
 
+  /** Put an analysis in the queue. False if it was refused. */
   async analyze(
     source: string,
     manual: { start: string; end: string } | null,
     range: { start: string; end: string } | null = null
-  ): Promise<void> {
-    await this.startJob('Iniciando análise...', 'download', () =>
-      this.api!.Analyze({ source, output_dir: this.outputDir(), settings: this.settings(), manual, range })
-    );
+  ): Promise<boolean> {
+    this.error.set(null);
+    this.success.set(null);
+    try {
+      await this.invoke('enqueue', { source, output_dir: this.outputDir(), settings: this.settings(), manual, range });
+      return true;
+    } catch (err) {
+      this.pushToast('err', (err as Error).message);
+      return false;
+    }
+  }
+
+  async retryQueued(id: string): Promise<void> {
+    await this.invoke('queue_retry', { item: id }).catch((err) => this.pushToast('err', err.message));
+  }
+
+  /** Cancel an analysis, or dismiss one that failed. */
+  async removeQueued(id: string): Promise<void> {
+    await this.invoke('queue_remove', { item: id }).catch((err) => this.pushToast('err', err.message));
   }
 
   async render(items: RenderItem[]): Promise<void> {
@@ -527,18 +637,44 @@ export class BridgeService {
     }
   }
 
-  async saveTranscriptEdits(edits: Array<{ index: number; text: string }>): Promise<void> {
-    if (!this.api || edits.length === 0) return;
+  /** Correct the transcript; saved automatically after a moment without typing. */
+  editTranscript(change: (list: TranscriptSegment[]) => TranscriptSegment[]): void {
+    this.transcriptSegments.update(change);
+    clearTimeout(this.transcriptTimer);
+    this.transcriptTimer = setTimeout(() => void this.flushTranscript(), 1200);
+  }
+
+  async flushTranscript(): Promise<void> {
+    clearTimeout(this.transcriptTimer);
+    if (!this.api) return;
+    if (this.sentTexts.size) {
+      // One at a time: the engine rebuilds the captions after each correction.
+      this.transcriptTimer = setTimeout(() => void this.flushTranscript(), 400);
+      return;
+    }
+    const edits = this.transcriptSegments()
+      .filter((s) => s.text !== s.savedText)
+      .map((s) => ({ index: s.index, text: s.text }));
+    if (!edits.length) return;
+    this.sentTexts = new Map(edits.map((e) => [e.index, e.text]));
+    const stored = new Promise<void>((done) => {
+      this.transcriptStored = done;
+      setTimeout(done, 5000);
+    });
     try {
       await this.api.UpdateTranscript(edits);
+      await stored;
     } catch (err) {
-      this.pushToast('err', String(err));
+      this.sentTexts = new Map();
+      this.pushToast('err', `A correção da transcrição não foi salva: ${err}`);
     }
   }
 
   async cancel(): Promise<void> {
     if (!this.api) return;
-    await this.api.Cancel();
+    const item = this.current();
+    if (item) await this.removeQueued(item.id);
+    else await this.api.Cancel();
   }
 
   async pickVideo(): Promise<string> {

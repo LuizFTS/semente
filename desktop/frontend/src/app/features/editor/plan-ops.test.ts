@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { CaptionBlock, Framing, Sentence, Translation } from '../../core/models/plan.models';
 import {
   blocksInClip,
+  captionsOutdated,
   copyTranslation,
   cropBox,
   cutsDuration,
@@ -18,6 +19,7 @@ import {
   mergeTranslation,
   mergeWithNext,
   moveBlock,
+  moveGap,
   moveSentence,
   nextPlayable,
   outgrewFraming,
@@ -574,4 +576,30 @@ test('a moved sentence can still be split and joined', () => {
   const joined = joinSentence(split, split.sentences, 'n1', ids());
   assert.deepEqual([joined.sentences[0].start, joined.sentences[0].end, joined.breaks], [2, 4.6, [{ at: 1.4, split: false }]]);
   assert.deepEqual(joined.timings?.find((x) => x.at === 0), { at: 0, start: 2, end: 4.6 });
+});
+
+test('captions are regrouped when what decides the line changes, never undoing manual work', () => {
+  const style = { max_words: 5, size: 0.09, font: null, uppercase: true };
+  const fit = { size: 0.09, font: null, uppercase: true, width: 1080, height: 1920 };
+  const plan = { captions_max_words: 5, captions_edited: false, captions_fit: fit };
+  const check = (p: object, s: object = {}): boolean =>
+    captionsOutdated({ ...plan, ...p } as never, { ...style, ...s } as never, { width: 1080, height: 1920 });
+  assert.equal(check({}), false);
+  assert.equal(check({}, { size: 0.05 }), true);
+  assert.equal(check({ captions_fit: undefined }), true);
+  assert.equal(check({ captions_edited: true }, { size: 0.05 }), false);
+  assert.equal(check({ captions_edited: true }, { max_words: 2 }), true);
+});
+
+test('the limits of what was removed move to the millisecond', () => {
+  const cuts = [{ start: 0, end: 4 }, { start: 4.35, end: 10 }];
+  assert.deepEqual(moveGap(cuts, 0, 'start', 4.1234), [{ start: 0, end: 4.123 }, { start: 4.35, end: 10 }]);
+  assert.deepEqual(moveGap(cuts, 0, 'end', 4.001), [{ start: 0, end: 4 }, { start: 4.001, end: 10 }]);
+  assert.equal(moveGap(cuts, 0, 'end', 3)[1].start, 4.001); // never closes or crosses by accident
+  assert.equal(moveGap(cuts, 0, 'start', -1)[0].end, 0.04);
+  assert.equal(moveGap(cuts, 5, 'start', 1), cuts);
+});
+
+test('a few milliseconds can be removed', () => {
+  assert.deepEqual(removeRange([{ start: 0, end: 10 }], 4, 4.005), [{ start: 0, end: 4 }, { start: 4.005, end: 10 }]);
 });

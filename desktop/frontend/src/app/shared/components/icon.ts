@@ -19,6 +19,9 @@ import { Component, Input } from '@angular/core';
           <rect x="2" y="3" width="20" height="18" rx="3" />
           <path d="M7 3v18M17 3v18M2 9h5M2 15h5M17 9h5M17 15h5" />
         }
+        @case ('pencil') {
+          <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        }
         @case ('scissors') {
           <circle cx="6" cy="6" r="3" />
           <circle cx="6" cy="18" r="3" />

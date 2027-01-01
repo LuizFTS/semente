@@ -397,10 +397,6 @@ func (a *App) DefaultOutputDir() string {
 	return filepath.Join(root, "output")
 }
 
-func (a *App) Analyze(req map[string]any) error {
-	return a.startJob("analyze", req)
-}
-
 func (a *App) Render(req map[string]any) error {
 	return a.startJob("render", req)
 }
@@ -440,6 +436,37 @@ func (a *App) PickVideoFile() (string, error) {
 			{DisplayName: "Todos os arquivos (*.*)", Pattern: "*.*"},
 		},
 	})
+}
+
+// ExportProject saves a whole project, video included, to a single file.
+func (a *App) ExportProject(project, path string) error {
+	return a.startJob("export_project", map[string]any{"project": project, "path": path})
+}
+
+func (a *App) ImportProject(path string) error {
+	return a.startJob("import_project", map[string]any{"path": path})
+}
+
+var projectFilter = []runtime.FileFilter{{DisplayName: "Projeto do Semente (*.semente)", Pattern: "*.semente"}}
+
+func (a *App) PickExportFile(name string) (string, error) {
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Exportar projeto",
+		DefaultFilename: name,
+		Filters:         projectFilter,
+	})
+	return withProjectExtension(path), err
+}
+
+func (a *App) PickProjectFile() (string, error) {
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: "Importar projeto", Filters: projectFilter})
+}
+
+func withProjectExtension(path string) string {
+	if path != "" && !strings.EqualFold(filepath.Ext(path), ".semente") {
+		path += ".semente"
+	}
+	return path
 }
 
 func (a *App) PickFolder(current string) (string, error) {

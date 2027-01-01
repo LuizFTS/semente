@@ -1,6 +1,7 @@
-import { Component, OnInit, computed, effect, signal, untracked } from '@angular/core';
+import { Component, HostListener, OnInit, computed, effect, signal, untracked } from '@angular/core';
 import { TranscriptSegment } from './core/models/studio.models';
 import { BridgeService } from './core/services/bridge.service';
+import { isActive, opensByItself } from './core/utils/queue';
 import { parseTime } from './core/utils/time';
 import { EditorViewComponent } from './features/editor/editor-view';
 import { EditorService } from './features/editor/editor.service';
@@ -48,6 +49,8 @@ export class App implements OnInit {
   readonly sectionTitle = computed(() => this.tabs.find((t) => t.id === this.tab())!.label);
 
   source = '';
+  /** Address put in the field by the app, not typed by the user. */
+  private filled = '';
   rangeEnabled = false;
   rangeStart = '';
   rangeEnd = '';
@@ -59,11 +62,26 @@ export class App implements OnInit {
     public bridge: BridgeService,
     public editor: EditorService
   ) {
+    this.bridge.onProjectReady = (ready) => {
+      if (ready.open) return; // already updated on screen
+      const atSource = this.tab() === 'source';
+      const show = opensByItself({
+        busy: this.bridge.busy(),
+        typing: atSource && !!this.source.trim() && this.source !== this.filled,
+        editing: !!this.bridge.projectId(),
+        atSource,
+        othersInQueue: this.bridge.queue().some((i) => i.id !== ready.item && isActive(i)),
+      });
+      const found = ready.clips ? `${ready.clips} corte(s) para revisar` : 'nenhum trecho chegou à nota mínima';
+      this.bridge.pushToast('ok', `“${ready.title}” está pronto: ${found}.${show ? '' : ' Abra em Origem.'}`);
+      if (show) void this.bridge.openProject(ready.project);
+    };
     // A project is ready: show the clips as they will be rendered.
     effect(() => {
       if (!this.bridge.projectOpened()) return;
       untracked(() => {
-        this.source = this.bridge.analyzedSource();
+        if (!this.source.trim() || this.source === this.filled) this.source = this.bridge.analyzedSource();
+        this.filled = this.bridge.analyzedSource();
         this.tab.set(this.bridge.proposals().length ? 'editor' : 'proposals');
       });
     });
@@ -71,6 +89,13 @@ export class App implements OnInit {
 
   ngOnInit(): void {
     this.bridge.init();
+  }
+
+  /** The window may be closed from outside the app (Alt+F4): save before that. */
+  @HostListener('window:blur')
+  @HostListener('window:beforeunload')
+  saveNow(): void {
+    void this.bridge.flushWork();
   }
 
   toggleLogs(): void {
@@ -111,7 +136,13 @@ export class App implements OnInit {
         return;
       }
     }
-    await this.bridge.analyze(this.source.trim(), manual, range);
+    if (await this.bridge.analyze(this.source.trim(), manual, range)) {
+      // Free for the next one: times of this video make no sense in another.
+      this.source = '';
+      this.manualStart = this.manualEnd = this.rangeStart = this.rangeEnd = '';
+      this.rangeEnabled = false;
+      this.mode = 'auto';
+    }
   }
 
   /** New clip from a line of the transcript, as long as the limits in the settings allow. */

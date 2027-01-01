@@ -43,3 +43,11 @@ func TestMediaServerOnlyServesPreviewFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestExportedProjectsAlwaysHaveTheExtension(t *testing.T) {
+	for path, want := range map[string]string{"": "", "a": "a.semente", "a.b": "a.b.semente", "a.SEMENTE": "a.SEMENTE"} {
+		if got := withProjectExtension(path); got != want {
+			t.Errorf("%q: got %q, want %q", path, got, want)
+		}
+	}
+}

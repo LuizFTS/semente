@@ -1,6 +1,7 @@
 import { Injectable, computed, effect, signal, untracked } from '@angular/core';
 import {
   CaptionBlock,
+  CaptionFit,
   CaptionWord,
   Cut,
   EditPlan,
@@ -13,6 +14,7 @@ import { ClipItem, SubtitleStyle, VideoGrade, newId, toClipItem } from '../../co
 import { BridgeService } from '../../core/services/bridge.service';
 import {
   blockStart,
+  captionsOutdated,
   clipEnd,
   clipStart,
   copyTranslation,
@@ -72,6 +74,8 @@ export class EditorService {
   /** Stretch marked on the timeline, in source time. */
   readonly selection = signal<{ start: number; end: number } | null>(null);
   readonly dragging = signal(false);
+  /** Seconds played before a new join. Shorter when the timeline is zoomed in, to keep it in sight. */
+  preroll = 1.2;
   readonly seekRequest = signal<{ t: number; play: boolean } | null>(null);
   readonly planning = signal<ReadonlySet<string>>(new Set());
   readonly failed = signal<Record<string, string>>({});
@@ -106,6 +110,8 @@ export class EditorService {
   private readonly queuedTranslate = new Set<string>();
   private wasBusy = false;
   private regrouping = false;
+  /** Last regroup asked for, so an unexpected answer never becomes a loop. */
+  private regroupKey = '';
   private gesture = 0;
 
   constructor(private bridge: BridgeService) {
@@ -187,11 +193,17 @@ export class EditorService {
       });
     });
 
-    // "Words per caption" is a style option, but it changes how the captions are grouped.
+    // Words per caption, size and font are style options, but they change how the captions are grouped.
     effect(() => {
       const plan = this.plan();
-      const words = this.style().max_words;
-      if (plan && plan.captions_max_words !== words && !this.regrouping) void this.regroup(plan, words);
+      const style = this.style();
+      const { width, height } = this.bridge.settings();
+      if (!plan || this.regrouping || !captionsOutdated(plan, style, { width, height })) return;
+      const { max_words, size, font, uppercase } = style;
+      const key = JSON.stringify([plan.clip_id, plan.captions_fit, plan.captions_max_words, max_words, size, font, uppercase, width, height]);
+      if (key === this.regroupKey) return;
+      this.regroupKey = key;
+      void this.regroup(plan, max_words);
     });
   }
 
@@ -375,10 +387,10 @@ export class EditorService {
 
   // --- Edges and cuts -------------------------------------------------------------------------
 
-  trim(edge: 'start' | 'end', t: number, free = false): void {
+  trim(edge: 'start' | 'end', t: number, free = false, reach = 0.12): void {
     const plan = this.plan();
     if (!plan) return;
-    const target = free ? t : snap(t, this.snapPoints(), 0.12);
+    const target = free ? t : snap(t, this.snapPoints(), reach);
     const cuts =
       edge === 'start'
         ? trimStart(plan.cuts, target)
@@ -397,19 +409,68 @@ export class EditorService {
     }
     this.change({ cuts });
     this.selection.set(null);
-    this.seek(Math.max(clipStart(cuts), start - 1.2));
+    this.seek(Math.max(clipStart(cuts), start - this.preroll));
   }
 
   async removePauses(): Promise<void> {
     await this.request<{ cuts: Cut[]; removed: number }>('plan_pauses', 'Procurando pausas...', {}, (r) => {
       if (!r.removed) {
-        this.bridge.pushToast('info', 'Este corte não tem pausas longas.');
+        this.bridge.pushToast('info', 'Este corte não tem pausas desse tamanho.');
         return;
       }
       const saved = this.duration() - cutsDuration(r.cuts);
       this.change({ cuts: r.cuts });
       this.bridge.pushToast('ok', `${r.removed} pausa(s) removida(s): ${saved.toFixed(1)}s a menos.`);
     });
+  }
+
+  /** Remove the pauses of every checked clip. Each clip has its own undo. */
+  async removePausesFromSelected(): Promise<void> {
+    const project = this.bridge.projectId();
+    const ids = this.bridge.proposals().filter((c) => c.selected).map((c) => c.id);
+    if (this.working() || !ids.length) return;
+    let pauses = 0;
+    let seconds = 0;
+    let changed = 0;
+    const failed: string[] = [];
+    try {
+      for (const [i, id] of ids.entries()) {
+        this.working.set(`Removendo pausas: ${i + 1} de ${ids.length}...`);
+        await this.ensurePlan(id);
+        // Once more if the clip was edited while the engine was listening to it.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const plan = this.bridge.plans()[id];
+          if (this.bridge.projectId() !== project) return;
+          if (!plan) {
+            failed.push(id);
+            break;
+          }
+          const r = await this.bridge.invoke<{ cuts: Cut[]; removed: number }>('plan_pauses', {
+            plan,
+            settings: this.bridge.settings(),
+          });
+          const now = this.bridge.plans()[id];
+          if (this.bridge.projectId() !== project || !now) return;
+          if (now.cuts !== plan.cuts) continue;
+          if (r.removed) {
+            pauses += r.removed;
+            seconds += cutsDuration(now.cuts) - cutsDuration(r.cuts);
+            changed++;
+            this.remember(id, now, '', false);
+            this.commit(id, { ...now, cuts: r.cuts, edited: true });
+          }
+          break;
+        }
+      }
+      if (failed.length) this.bridge.pushToast('err', `${failed.length} corte(s) não puderam ser preparados.`);
+      if (changed) {
+        this.bridge.pushToast('ok', `${pauses} pausa(s) removida(s) em ${changed} corte(s): ${seconds.toFixed(1)}s a menos.`);
+      } else if (!failed.length) this.bridge.pushToast('info', 'Os cortes marcados não têm pausas desse tamanho.');
+    } catch (err) {
+      this.bridge.pushToast('err', (err as Error).message);
+    } finally {
+      this.working.set('');
+    }
   }
 
   restoreEdges(): void {
@@ -436,17 +497,18 @@ export class EditorService {
   }
 
   async redoCaptions(): Promise<void> {
-    await this.request<{ captions: CaptionBlock[] }>('plan_captions', 'Refazendo legendas...', {}, ({ captions }) =>
-      this.change({ captions, captions_edited: false })
+    await this.request<{ captions: CaptionBlock[]; captions_fit: CaptionFit }>('plan_captions', 'Refazendo legendas...', {}, (r) =>
+      this.change({ ...r, captions_edited: false })
     );
   }
 
   private async regroup(plan: EditPlan, words: number): Promise<void> {
     this.regrouping = true;
     try {
-      const r = await this.bridge.invoke<{ captions: CaptionBlock[]; captions_max_words: number }>('plan_regroup', {
+      const r = await this.bridge.invoke<{ captions: CaptionBlock[]; captions_max_words: number; captions_fit: CaptionFit }>('plan_regroup', {
         plan,
         max_words: words,
+        settings: this.bridge.settings(),
       });
       const current = this.bridge.plans()[plan.clip_id];
       if (current) this.bridge.setPlan(plan.clip_id, { ...current, ...r });
@@ -454,6 +516,9 @@ export class EditorService {
       this.bridge.pushToast('err', (err as Error).message);
     } finally {
       this.regrouping = false;
+      // A style changed while waiting (dragging a slider) is noticed when the plan is set again.
+      const now = this.plan();
+      if (now && captionsOutdated(now, this.style(), this.bridge.settings())) this.bridge.setPlan(now.clip_id, { ...now });
     }
   }
 

@@ -1,6 +1,7 @@
 import { Component, ElementRef, computed, effect, signal, untracked } from '@angular/core';
 import { CaptionBlock } from '../../core/models/plan.models';
 import { TARGET_LANGUAGES, newId } from '../../core/models/studio.models';
+import { joinTags, parseTags, tagsNote } from '../../core/utils/tags';
 import { BridgeService } from '../../core/services/bridge.service';
 import { formatClock } from '../../core/utils/time';
 import { CaptionStyleControlsComponent } from '../../shared/components/caption-style-controls';
@@ -202,12 +203,13 @@ type Section = 'captions' | 'framing' | 'look' | 'language' | 'post';
                 </div>
                 <div class="field">
                   <label class="field-label">Hashtags</label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows="5"
                     class="mono"
-                    placeholder="#pregacao #palavradedeus #shorts"
-                    [value]="tr.hashtags.join(' ')"
-                    (change)="editor.setTranslation({ hashtags: tags(value($event)) }, 'post-hashtags')" />
+                    placeholder="#pregacao, #palavradedeus, #shorts"
+                    [value]="join(tr.hashtags)"
+                    (change)="editor.setTranslation({ hashtags: tags(value($event)) }, 'post-hashtags')"></textarea>
+                  <span class="field-hint tabular">{{ note(tr.hashtags) }}</span>
                 </div>
               } @else {
                 <div class="field">
@@ -221,12 +223,13 @@ type Section = 'captions' | 'framing' | 'look' | 'language' | 'post';
                 </div>
                 <div class="field">
                   <label class="field-label">Hashtags</label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows="5"
                     class="mono"
-                    placeholder="#pregacao #palavradedeus #shorts"
-                    [value]="clip.hashtags.join(' ')"
-                    (change)="editClip({ hashtags: tags(value($event)) })" />
+                    placeholder="#pregacao, #palavradedeus, #shorts"
+                    [value]="join(clip.hashtags)"
+                    (change)="editClip({ hashtags: tags(value($event)) })"></textarea>
+                  <span class="field-hint tabular">{{ note(clip.hashtags) }}</span>
                 </div>
               }
               @if (clip.reason) {
@@ -255,6 +258,8 @@ export class InspectorComponent {
   readonly text = blockText;
   readonly warnings = openWarnings;
   readonly tags = parseTags;
+  readonly join = joinTags;
+  readonly note = tagsNote;
   readonly clock = (t: number): string => formatClock(t);
 
   readonly blocks = computed(() => {
@@ -329,11 +334,4 @@ export class InspectorComponent {
   editClip(patch: { title?: string; description?: string; hashtags?: string[] }): void {
     this.editor.updateClip(this.editor.clipId()!, { ...patch, edited: true });
   }
-}
-
-export function parseTags(text: string): string[] {
-  return text
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((t) => (t.startsWith('#') ? t : `#${t}`));
 }

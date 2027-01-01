@@ -18,6 +18,12 @@ export function parseTime(value: string): number {
   throw new Error(`Tempo inválido: ${value}`);
 }
 
+/** A length: ``350 ms`` or ``1,250 s``. */
+export function formatSpan(sec: number): string {
+  const total = Math.round(sec * 1000);
+  return total < 1000 ? `${total} ms` : `${(total / 1000).toFixed(3).replace('.', ',')} s`;
+}
+
 /** Short form for the editor: ``1:23.4`` or ``1:02:03``. */
 export function formatClock(sec: number, decimals = 1): string {
   const factor = Math.pow(10, decimals);
