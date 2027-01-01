@@ -602,3 +602,17 @@ def test_list_voices_and_test_voice_success(client, monkeypatch, tmp_path):
     assert res["ok"] is True
     assert res["file"].startswith("view-") and res["file"].endswith(".wav")
     assert (tmp_path / "preview" / res["file"]).is_file()
+
+
+def test_a_rendered_clip_is_ready_to_publish(client, analyzed, tmp_path):
+    clip = {**analyzed["proposals"][0], "title": "Fé", "hashtags": ["#fe"]}
+    plan = client.ask("plan_clip", clip=clip, settings=SETTINGS)["plan"]
+    for _ in range(2):  # the second render takes the place of the first
+        client.send("render", items=[{"clip": clip, "plan": plan}], output_dir=str(tmp_path / "out"), settings=SETTINGS)
+        path = client.wait("rendered")["data"]["paths"][0]
+        client.wait("done")
+    [post] = client.ask("publish")["posts"]
+    assert (post["title"], post["hashtags"], post["file"]) == ("Fé", ["#fe"], path)
+    assert post["dubbed"] is False and post["synthetic"] is False and post["state"] == "draft"
+    with pytest.raises(RuntimeError, match="canal"):
+        client.ask("publish_send", ids=[post["id"]])

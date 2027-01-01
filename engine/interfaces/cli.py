@@ -215,9 +215,10 @@ def output_paths(output: Path, n: int) -> list[Path]:
     return [output.with_name(f"{output.stem}_{i}{output.suffix}") for i in range(1, n + 1)]
 
 
-def write_metadata(path: Path, clip: Clip, source) -> None:
+def write_metadata(path: Path, clip: Clip, source, dubbed: bool = False) -> None:
     data = {"source": source.title, "url_or_file": str(source.original), **clip.to_dict()}
     data["hashtags_text"] = join_hashtags(clip.hashtags)  # ready to paste
+    data["dubbed"] = dubbed
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

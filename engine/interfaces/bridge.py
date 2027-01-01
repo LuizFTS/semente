@@ -59,6 +59,7 @@ from engine.interfaces.cli import slugify, unique_path, write_metadata
 from engine.media.download import Source
 from engine.media.dub import dub_track
 from engine.media.probe import VideoInfo
+from engine.publish.publisher import Publisher
 from engine.render.captions import Word, apply_segment_text_edit, retime_words, words_between
 from engine.render.ffmpeg_render import (
     detect_video_encoder,
@@ -194,6 +195,7 @@ class BridgeServer:
         self._enqueuing = threading.Lock()
         self._queue_order = threading.Lock()
         self._queue = AnalysisQueue(self._fetch, self._analyze, self._emit_queue, self._analysis_failed)
+        self._publisher = Publisher(lambda state: self.emit({"type": "publish", "data": state}))
         self._state = threading.RLock()
         self._closing = threading.Event()
         self._quick = ThreadPoolExecutor(max_workers=3, thread_name_prefix="quick")
@@ -215,6 +217,18 @@ class BridgeServer:
             "queue": (self._quick, lambda _: {"items": self._queue.to_list()}),
             "queue_retry": (self._quick, lambda r: self._queue.retry(str(r.get("item") or "")) or {}),
             "queue_remove": (self._quick, lambda r: self._queue.remove(str(r.get("item") or "")) or {}),
+            "publish": (self._quick, lambda _: self._publisher.open()),
+            "publish_scan": (self._quick, lambda r: {"found": self._publisher.scan(Path(str(r["folder"])))}),
+            "publish_update": (self._quick, lambda r: self._publisher.update(r.get("posts") or {}) or {}),
+            "publish_remove": (self._quick, lambda r: self._publisher.remove(r.get("ids") or []) or {}),
+            "publish_send": (self._quick, lambda r: self._publisher.send(r.get("ids") or []) or {}),
+            "publish_unqueue": (self._quick, lambda r: self._publisher.unqueue(r.get("ids") or []) or {}),
+            "publish_pause": (self._quick, lambda _: self._publisher.pause() or {}),
+            "publish_resume": (self._quick, lambda _: self._publisher.resume() or {}),
+            "publish_folder": (self._quick, lambda r: self._publisher.set_archive_root(str(r.get("folder") or "")) or {}),
+            "channel_connect": (self._quick, self._connect_channel),
+            "channel_cancel": (self._quick, lambda _: self._publisher.cancel_connect() or {}),
+            "channel_remove": (self._quick, lambda r: self._publisher.disconnect(str(r.get("channel") or "")) or {}),
             "plan_clip": (self._planner, self._plan_clip),
             "plan_framing": (self._planner, self._plan_framing),
             "plan_captions": (self._quick, self._plan_captions),
@@ -273,6 +287,7 @@ class BridgeServer:
         self._closing.set()
         self._cancel_event.set()
         self._queue.close()
+        self._publisher.close()
         self._quick.shutdown(wait=False, cancel_futures=True)
         self._planner.shutdown(wait=False, cancel_futures=True)
         self._cleanup_source()
@@ -346,6 +361,9 @@ class BridgeServer:
     def _reset_settings(self, _req: dict[str, Any]) -> dict[str, Any]:
         user_settings.reset()
         return app_settings()
+
+    def _connect_channel(self, req: dict[str, Any]) -> dict[str, Any]:
+        return {"url": self._publisher.connect(str(req.get("file") or ""), str(req.get("channel") or ""))}
 
     def _test_ai(self, req: dict[str, Any]) -> dict[str, Any]:
         from engine.ai.llm import check_backend
@@ -1320,7 +1338,9 @@ class BridgeServer:
                         progress=report,
                         cancel_event=self._cancel_event,
                     )
-                write_metadata(path.with_suffix(".json"), clip, source)
+                translation = plan.translation if plan is not None else None
+                dubbed = translation is not None and translation.audio
+                write_metadata(path.with_suffix(".json"), clip, source, dubbed)
             except Exception as exc:
                 self._check_cancel()
                 failures.append((clip.title, str(exc)))
@@ -1330,6 +1350,11 @@ class BridgeServer:
             rendered.append({"id": clip_id, "path": str(path)})
             self.log(f"Vídeo pronto: {path}")
             self.emit({"type": "clip_rendered", "id": req_id, "data": rendered[-1]})
+            language = translation.language if translation is not None and translation.active else ""
+            try:
+                self._publisher.add(path, clip.to_dict(), dubbed, f"{pid}/{clip_id}/{language}" if clip_id else "")
+            except OSError as exc:  # the video is ready all the same
+                self.log(f"O vídeo não entrou na aba Publicar: {exc}", level="warn")
 
             def _mark_rendered(project: dict[str, Any], cid: str = clip_id, out_path: str = str(path)) -> None:
                 for c in project["clips"]:
