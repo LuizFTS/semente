@@ -8,11 +8,15 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from test_bridge import SETTINGS, Client
+from test_bridge import SETTINGS as BASE
+from test_bridge import Client
 
 from engine.core import projects as projects_module
 from engine.core.package import export_project, import_project
 from engine.core.projects import ProjectStore, source_key
+
+# The engine ``heard`` replaces. The default one depends on what is installed, and the CI has no faster-whisper.
+SETTINGS = {**BASE, "use_whisper_api": False, "whisper_engine": "faster-whisper"}
 
 
 @pytest.fixture
@@ -43,7 +47,7 @@ def video(sample_video, tmp_path):
 
 
 def analyze(client, source, tmp_path, **extra):
-    settings = {**SETTINGS, "use_whisper_api": False, "whisper_engine": "faster-whisper", **extra.pop("settings", {})}
+    settings = {**SETTINGS, **extra.pop("settings", {})}
     return client.analyze(source, tmp_path / "out", settings, **extra)
 
 
