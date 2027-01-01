@@ -68,6 +68,7 @@ declare global {
           PickVideoFile(): Promise<string>;
           PickFolder(current: string): Promise<string>;
           PickFontFile(): Promise<string>;
+          PickClientFile(): Promise<string>;
           OpenFolder(path: string): Promise<void>;
           GeneratePreview(start: number, end: number): Promise<string>;
           GetMediaBaseURL(): Promise<string>;

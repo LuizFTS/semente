@@ -16,8 +16,8 @@
       <button class="btn btn-ghost btn-sm" [disabled]="bridge.updating()" (click)="bridge.update.set(null)">Depois</button>
       <button
         class="btn btn-cta btn-sm"
-        [disabled]="bridge.busy() || bridge.queueActive() || bridge.updating()"
-        [title]="bridge.busy() || bridge.queueActive() ? 'Espere a tarefa em andamento terminar' : ''"
+        [disabled]="bridge.busy() || bridge.queueActive() || publish.sending() || bridge.updating()"
+        [title]="bridge.busy() || bridge.queueActive() || publish.sending() ? 'Espere a tarefa em andamento terminar' : ''"
         (click)="bridge.restartToUpdate()">
         {{ bridge.updating() ? 'Reiniciando…' : 'Reiniciar e atualizar' }}
       </button>
@@ -37,6 +37,8 @@
               </span>
               @if (t.id === 'proposals' && bridge.proposals().length > 0) {
                 <span class="nav-badge tabular">{{ bridge.proposals().length }}</span>
+              } @else if (t.id === 'publish' && publish.pending().length > 0) {
+                <span class="nav-badge tabular">{{ publish.pending().length }}</span>
               }
             </button>
           }
@@ -79,6 +81,9 @@
         }
         @case ('editor') {
           <app-editor-view />
+        }
+        @case ('publish') {
+          <app-publish-view />
         }
         @case ('transcript') {
           <app-transcript-view

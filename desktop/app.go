@@ -474,8 +474,16 @@ func (a *App) PickFolder(current string) (string, error) {
 		current = ""
 	}
 	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:            "Escolher pasta de saída",
+		Title:            "Escolher pasta",
 		DefaultDirectory: current,
+	})
+}
+
+// PickClientFile asks for the OAuth client downloaded from Google Cloud.
+func (a *App) PickClientFile() (string, error) {
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:   "Escolher o arquivo de acesso do Google",
+		Filters: []runtime.FileFilter{{DisplayName: "Arquivo JSON (*.json)", Pattern: "*.json"}},
 	})
 }
 

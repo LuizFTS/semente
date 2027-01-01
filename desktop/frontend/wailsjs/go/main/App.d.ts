@@ -22,6 +22,8 @@ export function Invoke(arg1:string,arg2:Record<string, any>):Promise<Record<stri
 
 export function OpenFolder(arg1:string):Promise<void>;
 
+export function PickClientFile():Promise<string>;
+
 export function PickExportFile(arg1:string):Promise<string>;
 
 export function PickFolder(arg1:string):Promise<string>;

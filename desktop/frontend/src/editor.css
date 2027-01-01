@@ -372,3 +372,29 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent
 @media (max-width: 1150px) {
   .editor { grid-template-columns: 170px minmax(0, 1fr) 290px; }
 }
+
+/* Publish */
+input[type="date"], input[type="datetime-local"] { color-scheme: dark; background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 7px 10px; font: inherit; font-size: 13px; outline: none; }
+.pub-bulk { display: grid; gap: 12px; margin-bottom: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-elevated); }
+.pub-rule { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; }
+.pub-rule .field { margin: 0; }
+.pub-times { flex: 1; min-width: 160px; }
+.pub-days { display: flex; gap: 4px; }
+.pub-day { width: 32px; height: 34px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: none; color: var(--text-secondary); font: inherit; font-size: 12.5px; cursor: pointer; }
+.pub-day.active { border-color: var(--accent-line); background: var(--accent-dim); color: var(--accent); }
+.pub-declare { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pub-declare:empty { display: none; }
+.pub-declare select { width: auto; }
+.pub-row { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); }
+.pub-when { flex-shrink: 0; }
+.pub-edit { padding: 6px 0 16px 28px; }
+.pub-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.pub-foot > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pub-send { display: flex; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.pub-summary { flex: 1; display: grid; gap: 3px; }
+.pub-login { display: flex; align-items: center; gap: 8px; padding: 10px 0; font-size: 13px; }
+.pub-login > :first-child { flex: 1; }
+.pub-steps { margin: 10px 0; padding-left: 20px; display: grid; gap: 6px; font-size: 13px; color: var(--text-secondary); }
+.pub-path { display: block; margin-bottom: 6px; font-size: 12.5px; overflow-wrap: anywhere; }
+.field-hint.pub-bad { color: var(--danger); }
+.field-hint.pub-warn { color: var(--accent); }

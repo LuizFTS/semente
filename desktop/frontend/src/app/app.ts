@@ -5,6 +5,8 @@ import { isActive, opensByItself } from './core/utils/queue';
 import { parseTime } from './core/utils/time';
 import { EditorViewComponent } from './features/editor/editor-view';
 import { EditorService } from './features/editor/editor.service';
+import { PublishService } from './core/services/publish.service';
+import { PublishViewComponent } from './features/publish/publish-view';
 import { ProposalsViewComponent } from './features/proposals/proposals-view';
 import { SettingsViewComponent } from './features/settings/settings-view';
 import { SourceViewComponent } from './features/source/source-view';
@@ -14,7 +16,7 @@ import { ProgressDockComponent } from './shared/components/progress-dock';
 import { TitlebarComponent } from './shared/components/titlebar';
 import { ToastStackComponent } from './shared/components/toast';
 
-type TabKey = 'source' | 'proposals' | 'editor' | 'transcript' | 'settings';
+type TabKey = 'source' | 'proposals' | 'editor' | 'publish' | 'transcript' | 'settings';
 
 @Component({
   selector: 'app-root',
@@ -27,6 +29,7 @@ type TabKey = 'source' | 'proposals' | 'editor' | 'transcript' | 'settings';
     SourceViewComponent,
     ProposalsViewComponent,
     EditorViewComponent,
+    PublishViewComponent,
     TranscriptViewComponent,
     SettingsViewComponent,
   ],
@@ -43,6 +46,7 @@ export class App implements OnInit {
     { id: 'source', label: 'Origem', icon: 'film' },
     { id: 'proposals', label: 'Propostas', icon: 'scissors' },
     { id: 'editor', label: 'Edição', icon: 'clapper' },
+    { id: 'publish', label: 'Publicar', icon: 'send' },
     { id: 'transcript', label: 'Transcrição', icon: 'file-text' },
     { id: 'settings', label: 'Configurações', icon: 'sliders' },
   ];
@@ -60,7 +64,8 @@ export class App implements OnInit {
 
   constructor(
     public bridge: BridgeService,
-    public editor: EditorService
+    public editor: EditorService,
+    public publish: PublishService
   ) {
     this.bridge.onProjectReady = (ready) => {
       if (ready.open) return; // already updated on screen

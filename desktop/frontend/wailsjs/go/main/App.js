@@ -42,6 +42,10 @@ export function OpenFolder(arg1) {
   return window['go']['main']['App']['OpenFolder'](arg1);
 }
 
+export function PickClientFile() {
+  return window['go']['main']['App']['PickClientFile']();
+}
+
 export function PickExportFile(arg1) {
   return window['go']['main']['App']['PickExportFile'](arg1);
 }
