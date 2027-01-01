@@ -26,7 +26,7 @@ O aplicativo combina uma interface desktop moderna em **Wails (Go) + Angular 22*
 
 O fluxo tem quatro passos: **baixar → transcrever → escolher os trechos → conferir e renderizar**. Na aba **Edição**, cada corte já aparece como vai sair. Se estiver bom, um clique renderiza; se não, você corrige só o que precisa.
 
-A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **sem IA nenhuma**.
+A escolha dos trechos funciona com uma **IA local**, com uma **IA externa** (Google Gemini, OpenAI ou Anthropic) ou **sem IA nenhuma**.
 
 ---
 
@@ -43,12 +43,12 @@ A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **se
 - **Editor inline de transcrição:** corrija ortografia ou adicione palavras faltantes diretamente na aba **Transcrição**, com filtro pelo trecho selecionado.
   - Mesma contagem de palavras: preserva exatamente os timestamps originais de cada palavra.
   - Adição/remoção de palavras: redistribui os tempos proporcionalmente no segmento.
-  - Alterações são salvas imediatamente em memória, no arquivo `.txt` e no cache local.
+  - As alterações são salvas sozinhas no projeto e no arquivo `.txt`.
 
 ### Seleção de trechos
 - **A mensagem inteira é avaliada:** a IA separa todos os trechos com ideia completa e depois dá nota de 0 a 10 a cada um em gancho, sentido completo, mensagem, impacto e clareza. O app calcula a média, com peso maior para gancho e sentido completo.
 - **Quantidade automática:** todo trecho com média a partir da nota mínima (8,5, ajustável em Origem) e nenhum critério abaixo de 7 vira proposta. Os demais ficam em **Outros trechos avaliados**, com as notas, e podem ser adicionados com um clique.
-- **IA local ou remota:** qualquer servidor **compatível com a API da OpenAI** (Ollama, LM Studio, llama.cpp) ou o **Google Gemini**.
+- **IA local ou remota:** qualquer servidor **compatível com a API da OpenAI** (Ollama, LM Studio, llama.cpp), ou as APIs do **Google Gemini**, da **OpenAI** e da **Anthropic**.
 - **Sem IA:** um seletor offline separa e pontua os trechos sem usar a rede, em gancho, sentido completo, mensagem e clareza (impacto exige entender o texto). Ele também assume quando a IA falha, sem perder a transcrição.
 - **Resiliência:** transcrições longas são divididas em blocos com sobreposição e progresso por bloco, respostas JSON são validadas e tentadas novamente em caso de erro, respostas cortadas são pedidas de novo com mais espaço e cancelar interrompe a geração na hora. Se a IA errar a duração, o fim do corte vai para a frase completa mais adequada.
 - **Modo manual:** escolha diretamente início e fim, ou crie um corte a partir de uma frase da transcrição.
@@ -60,7 +60,10 @@ A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **se
 - **Legendas:** corrija palavras, mova, divida, junte ou oculte blocos.
 - **Enquadramento:** arraste o quadro sobre o vídeo onde o automático errou. Suas correções são mantidas quando o automático é refeito.
 - **Aviso de pregador fora do quadro**, com botão para remover o trecho.
-- **Por corte:** estilo da legenda, cor, volume e normalização, título, descrição e hashtags.
+- **Precisão de milissegundos:** aproxime a linha do tempo com `Ctrl` + roda do mouse, arraste as bordas do que foi removido ou clique nele para digitar os tempos exatos. No vídeo final, o som é cortado no milissegundo escolhido e a imagem, no quadro mais próximo.
+- **Tamanho das pausas:** o botão ao lado de **Remover pausas** define, em milissegundos, a partir de quanto um silêncio é removido e quanto dele fica.
+- **Pausas de vários cortes de uma vez:** o botão **Pausas dos N marcados** tira os silêncios longos de todos os cortes marcados.
+- **Por corte:** estilo da legenda, cor, volume e normalização (já vem ligada), título, descrição e hashtags separadas por vírgula, até 500 caracteres.
 - **Quadro exato** gera o quadro atual pelo FFmpeg, e **Prova** renderiza uma versão leve do corte inteiro.
 - **Desfazer e refazer**, com tudo salvo automaticamente.
 
@@ -73,8 +76,13 @@ A escolha dos trechos funciona com o Google Gemini, com uma **IA local** ou **se
 - **Título, descrição e hashtags** também são traduzidos.
 
 ### Projetos
-- Cada vídeo analisado vira um projeto em `~/.semente/projects/`, com transcrição, cortes e edições. Reabra pela lista **Projetos recentes**.
-- O vídeo de um projeto não expira com o cache: ele fica no computador até você apagar o projeto.
+- Toda análise começa criando um projeto: uma pasta em `~/.semente/projects/` com o vídeo inteiro, a transcrição, os cortes sugeridos e as suas edições em JSON. Tudo é salvo sozinho.
+- **Fila:** adicione outros vídeos enquanto um é transcrito. Um vídeo é baixado por vez, em paralelo com a transcrição, e você continua editando e renderizando. O que fica pronto entra na lista sem interromper seu trabalho.
+- **Nome:** o lápis ao lado do projeto muda o nome dele. Deixar em branco traz de volta o título do vídeo.
+- **Retomar:** se a análise parar no meio, **Continuar** segue de onde ela parou.
+- **Exportar e importar:** **Exportar** gera um arquivo `.semente` com o projeto inteiro, vídeo incluído. **Importar projeto** o abre em outro computador. As chaves de API não vão no arquivo.
+- **Arquivo local:** o vídeo é **movido** para a pasta do projeto. Ao apagar o projeto, ele volta para a pasta de origem.
+- Projetos não expiram: ficam no computador até você apagá-los, e a lista mostra quanto espaço cada um ocupa.
 - As mudanças feitas em **Configurações** ficam em `~/.semente/settings.json` e valem mais que o `.env`.
 
 ### Renderização rápida (FFmpeg + libass + GPU)
@@ -104,8 +112,10 @@ Se o YuNet não puder ser carregado, os classificadores Haar (rosto de frente e 
 - Palavra a palavra em `.ass` (`libass`) com animação **pop/escala**, sombra suave, fonte customizável (inclui `Anton` embutida) e **caixa de destaque (`pill`) opcional** com contraste automático de texto.
 - **Prévia 9:16 ao vivo** na aba **Configurações**, animando palavras e refletindo cores, posição, tamanho, barra de progresso e ajustes de imagem em tempo real.
 
-### Cache unificado (2 dias)
-- Vídeos baixados, transcrições e propostas da IA ficam em `~/.cache/miscoshorts/` (configurável por `SEMENTE_CACHE_DIR` ou `MISCOSHORTS_CACHE_DIR`). A validade padrão é de **2 dias** (`CACHE_TTL_DAYS`), com limpeza automática do que expirou. Vídeos de projetos salvos são preservados.
+- **Sincronia com a voz:** os tempos das palavras são ajustados ao som, e um bloco novo começa a cada pausa, a cada 1,5 s ou quando o texto não cabe em uma linha. O número de palavras configurado é o máximo por bloco.
+
+### Cache da linha de comando (2 dias)
+- No app, tudo fica no projeto. Na linha de comando, vídeos baixados, transcrições e propostas da IA ficam em `~/.cache/miscoshorts/` (configurável por `SEMENTE_CACHE_DIR` ou `MISCOSHORTS_CACHE_DIR`). A validade padrão é de **2 dias** (`CACHE_TTL_DAYS`), com limpeza automática do que expirou. Vídeos de projetos salvos são preservados.
 - Se uma chamada de rede ou de IA falhar, repetir a ação reutiliza o vídeo e a transcrição em cache.
 
 ---
@@ -144,12 +154,14 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 │   │   ├── languages.py             # Idiomas de tradução
 │   │   ├── user_settings.py         # Configurações alteradas no app
 │   │   ├── projects.py              # Projetos salvos em disco
+│   │   ├── package.py               # Exportar e importar projetos (.semente)
 │   │   ├── cache.py                 # Cache com validade
 │   │   └── timeparse.py             # Leitura e formatação de tempos
 │   ├── media/
 │   │   ├── download.py              # yt-dlp + cache de vídeo
 │   │   ├── probe.py                 # Dimensões, fps e duração do vídeo
 │   │   ├── transcribe.py            # faster-whisper, openai-whisper, whisper-server
+│   │   ├── align.py                 # Ajusta os tempos das palavras ao som
 │   │   ├── framing.py               # Enquadramento automático e avisos
 │   │   ├── smartcrop.py             # Detecção e suavização
 │   │   ├── waveform.py              # Forma de onda e silêncios
@@ -157,7 +169,7 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 │   │   ├── dub.py                   # Áudio das frases e faixa dublada
 │   │   └── srt.py                   # Leitura de SRT
 │   ├── ai/
-│   │   ├── llm.py                   # Prompt para pregações, Gemini/OpenAI, cache
+│   │   ├── llm.py                   # Prompt para pregações, Gemini/OpenAI/Anthropic, cache
 │   │   ├── translate.py             # Tradução e encurtamento das frases
 │   │   ├── heuristic.py             # Escolha de trechos sem IA
 │   │   └── clips.py                 # Leitura, validação e ordenação
@@ -175,6 +187,7 @@ O **plano de edição** é um JSON com tudo o que define o corte: trechos, enqua
 │   │   ├── subtitles.py             # Render Pillow (fallback MoviePy)
 │   │   └── moviepy_render.py        # Fallback legado
 │   ├── interfaces/
+│   │   ├── analysis_queue.py        # Fila de análises
 │   │   ├── bridge.py                # Bridge NDJSON para Wails/Go
 │   │   ├── cli.py                   # Linha de comando
 │   │   └── tk_gui.py                # Interface Tkinter legada
@@ -215,7 +228,7 @@ As próximas seções são para rodar ou modificar o projeto a partir do código
 - **Python 3.10+**
 - **FFmpeg** e **ffprobe** no `PATH` (recomendado build completo com `libass` / filtro `ass`)
 - **[Deno](https://deno.com)** no `PATH`, usado pelo `yt-dlp` para baixar do YouTube
-- Opcional: um servidor de IA local compatível com a API da OpenAI (Ollama, LM Studio, llama.cpp) ou uma chave do **Google Gemini**. Sem nenhum dos dois, use o modo sem IA.
+- Opcional: um servidor de IA local compatível com a API da OpenAI (Ollama, LM Studio, llama.cpp) ou uma chave de API do **Google Gemini**, da **OpenAI** ou da **Anthropic**. Sem nenhum deles, use o modo sem IA.
 
 ### Adicional para compilar o app desktop (Wails + Angular)
 - **Go 1.26+**
@@ -275,7 +288,7 @@ Em **Configurações → Inteligência Artificial**, escolha uma opção:
   | LM Studio | `http://localhost:1234/v1` |
   | llama.cpp (`llama-server`) | `http://localhost:8080/v1` |
 
-- **Gemini:** informe a chave de API.
+- **IA externa (via API):** escolha o provedor (Google Gemini, OpenAI ou Anthropic) e informe a chave de API. Cada provedor guarda a própria chave e o próprio modelo. Com OpenAI e Anthropic, **Testar conexão** também preenche a lista de modelos da sua conta. O uso é cobrado pelo provedor.
 - **Sem IA:** nada a configurar.
 
 Na CLI, use o `.env`:
@@ -286,7 +299,9 @@ OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=nome-do-modelo
 ```
 
-A transcrição vai em blocos de 10.000 letras, cerca de 5 mil tokens cada um, um pedido por vez. Se o contexto do modelo for menor que 8 mil tokens, diminua `MAX_TRANSCRIPT_CHARS`. Cancelar a análise fecha a conexão, para o servidor parar de gerar.
+Para uma IA externa, use `CEREBRO_BACKEND=gemini`, `openai-cloud` ou `anthropic`, com a chave correspondente (veja [Variáveis de ambiente](#variáveis-de-ambiente)).
+
+Na IA local, a transcrição vai em blocos de 10.000 letras, cerca de 5 mil tokens cada um, um pedido por vez. Se o contexto do modelo for menor que 8 mil tokens, diminua `MAX_TRANSCRIPT_CHARS`. Cancelar a análise fecha a conexão, para o servidor parar de gerar.
 
 ### 5. Configurar a voz (opcional)
 
@@ -295,7 +310,7 @@ Para dublar, abra **Configurações → Voz e tradução**, escolha o idioma e q
 - **Gemini:** usa a mesma chave de API da IA. A dublagem consome a sua cota.
 - **Servidor local:** informe o endereço. O servidor precisa aceitar `POST /v1/audio/speech` no formato da OpenAI e devolver WAV. Se ele também responder em `GET /v1/voices`, o app mostra a lista de vozes; senão, digite o nome da voz.
 
-Traduzir precisa de uma IA (Gemini ou local). Com **Sem IA**, o app só dubla frases que já têm texto.
+Traduzir precisa de uma IA (local ou externa). Com **Sem IA**, o app só dubla frases que já têm texto.
 
 ---
 
@@ -336,7 +351,7 @@ Atalhos da aba **Edição**:
 |---|---|
 | `Espaço` | Reproduzir ou pausar |
 | `I` / `O` | Marcar o início ou o fim do corte na posição atual |
-| `←` / `→` | Voltar ou avançar 1 segundo (com `Shift`, cerca de 1 quadro) |
+| `←` / `→` | Voltar ou avançar 1 segundo (com `Shift`, cerca de 1 quadro; com `Ctrl`, 1 milissegundo) |
 | `Home` | Ir para o início |
 | `Delete` | Remover o trecho selecionado na linha do tempo |
 | `Esc` | Limpar a seleção |
@@ -371,14 +386,18 @@ python scripts/gui.py
 ### IA (LLM)
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `CEREBRO_BACKEND` | `gemini` | `gemini`, `openai` (Ollama, LM Studio, llama.cpp) ou `none` (sem IA) |
+| `CEREBRO_BACKEND` | `gemini` | `openai` (local: Ollama, LM Studio, llama.cpp), `gemini`, `openai-cloud` (API da OpenAI), `anthropic` ou `none` (sem IA) |
 | `GEMINI_API_KEY` | - | Chave da API Gemini (`GOOGLE_API_KEY` também é aceita) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Modelo Gemini |
 | `OPENAI_BASE_URL` | `http://localhost:11434/v1` | Endpoint compatível com OpenAI |
 | `OPENAI_MODEL` | `qwen3:30b` | Nome do modelo no servidor local/remoto |
 | `OPENAI_API_KEY` | `none` | Chave, se exigida pelo servidor |
+| `OPENAI_CLOUD_API_KEY` | - | Chave da API da OpenAI |
+| `OPENAI_CLOUD_MODEL` | `gpt-6.2-sol` | Modelo da OpenAI |
+| `ANTHROPIC_API_KEY` | - | Chave da API da Anthropic |
+| `ANTHROPIC_MODEL` | `claude-opus-5-6` | Modelo da Anthropic |
 | `MIN_CLIP_SCORE` | `8.5` | Nota mínima para um trecho ser sugerido, de 0 a 10 |
-| `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Limite de caracteres por bloco |
+| `MAX_TRANSCRIPT_CHARS` | `400000` (externa) / `10000` (local) | Limite de caracteres por bloco |
 
 ### Tradução e voz (só no app)
 | Variável | Padrão | Descrição |
@@ -399,7 +418,7 @@ python scripts/gui.py
 | `USE_WHISPER_API` | `false` | Usa servidor `whisper.cpp` |
 | `WHISPER_API_URL` | `http://localhost:9191/inference` | Endpoint do `whisper-server` |
 | `SEMENTE_CACHE_DIR` | `~/.cache/miscoshorts` | Pasta de cache (`MISCOSHORTS_CACHE_DIR` como fallback) |
-| `CACHE_TTL_DAYS` | `2` | Validade em dias do cache de vídeo, transcrição e IA |
+| `CACHE_TTL_DAYS` | `2` | Validade em dias do cache da linha de comando (projetos não expiram) |
 | `SEMENTE_DATA_DIR` | `~/.semente` | Pasta dos projetos e das configurações do app |
 
 ### Renderização, acabamento e cor
@@ -458,7 +477,7 @@ Um vídeo já renderizado não é sobrescrito: o próximo com o mesmo título re
 - **A transcrição de um vídeo em inglês saiu sem sentido:** o idioma estava fixo em português. Escolha o **Idioma do vídeo** em **Origem** e analise de novo.
 - **“Não cabe: encurte” em uma frase dublada:** diminua o texto dela na aba **Idioma** ou estenda o fim do corte.
 - **O vídeo não toca na prévia:** formatos que o WebView2 não abre são convertidos para uma cópia leve só do trecho. O render continua usando o original.
-- **Timeout na API do Gemini:** o timeout é de 120s para evitar travamento infinito. Basta clicar em **Transcrever e analisar** novamente: o vídeo e a transcrição já ficam em cache por 2 dias.
+- **Timeout na API do Gemini:** o timeout é de 120s para evitar travamento infinito. Clique em **Continuar** no projeto: o vídeo e a transcrição já estão guardados nele.
 - **Ícone antigo na barra de tarefas (Windows):** feche eventuais executáveis `-dev.exe` antigos e abra `desktop/build/bin/semente.exe` (ou reinicie `wails dev`).
 
 ---

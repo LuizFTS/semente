@@ -26,7 +26,7 @@ It pairs a modern **Wails (Go) + Angular 22** desktop interface with a GPU-accel
 
 The flow has four steps: **download → transcribe → pick clips → check and render**. The **Edição** (editing) tab already shows each clip the way it will come out. If it looks good, one click renders it; if not, you fix only what needs fixing.
 
-Clips can be picked by Google Gemini, by a **local AI**, or with **no AI at all**.
+Clips can be picked by a **local AI**, by an **external AI** (Google Gemini, OpenAI or Anthropic), or with **no AI at all**.
 
 The interface is in Brazilian Portuguese, so this guide keeps the names shown on screen.
 
@@ -45,12 +45,12 @@ The interface is in Brazilian Portuguese, so this guide keeps the names shown on
 - **Inline transcript editor:** fix spelling or add missing words directly in the **Transcrição** (transcript) tab, with a toggle to show only segments inside the selected clip.
   - Same word count: preserves exact original word timestamps (zero timing drift).
   - Words added or removed: proportionally redistributes word timings inside the segment.
-  - Edits persist in memory, in the `.txt` output, and in the local cache.
+  - Edits are saved automatically in the project and in the `.txt` output.
 
 ### Clip Selection
 - **The whole message is graded:** the AI separates every passage with a complete idea, then grades each one from 0 to 10 on hook, completeness, message, impact, and clarity. The app computes the average, with more weight on hook and completeness.
 - **Automatic quantity:** every passage that averages at least the minimum score (8.5, adjustable in Origem) with no criterion below 7 becomes a proposal. The rest stay under **Outros trechos avaliados** (other graded passages) with their grades and can be added with one click.
-- **Local or remote AI:** any **OpenAI-compatible** server (Ollama, LM Studio, llama.cpp) or **Google Gemini**.
+- **Local or remote AI:** any **OpenAI-compatible** server (Ollama, LM Studio, llama.cpp), or the **Google Gemini**, **OpenAI** and **Anthropic** APIs.
 - **No AI:** an offline picker separates and grades passages without using the network, on hook, completeness, message, and clarity (impact requires understanding the text). It also takes over when the AI fails, without losing the transcript.
 - **Resilience:** long transcripts are split into overlapping chunks with per-chunk progress, JSON responses are validated and retried on error, truncated responses are requested again with more room, and cancelling stops generation immediately. If the AI gets the duration wrong, the clip's end moves to the most suitable complete sentence.
 - **Manual mode:** pick start and end times directly, or create a clip from a sentence in the transcript.
@@ -62,7 +62,10 @@ The interface is in Brazilian Portuguese, so this guide keeps the names shown on
 - **Captions:** fix words, or move, split, merge, and hide blocks.
 - **Framing:** drag the frame over the video where the automatic framing got it wrong. Your corrections are kept when the automatic framing runs again.
 - **Speaker out of frame warning**, with a button to remove that segment.
-- **Per clip:** caption style, color, volume and loudness normalization, title, description, and hashtags.
+- **Millisecond precision:** zoom the timeline with `Ctrl` + mouse wheel, drag the edges of a removed part, or click it to type exact times. In the final video, sound is cut at the chosen millisecond and the picture at the nearest frame.
+- **Pause length:** the button next to **Remover pausas** (remove pauses) sets, in milliseconds, how long a silence must be to be removed and how much of it stays.
+- **Pauses in several clips at once:** **Pausas dos N marcados** removes long silences from every selected clip.
+- **Per clip:** caption style, color, volume and loudness normalization (on by default), title, description, and comma-separated hashtags, up to 500 characters.
 - **Quadro exato** (exact frame) renders the current frame with FFmpeg, and **Prova** (proof) renders a light version of the whole clip.
 - **Undo and redo**, with everything saved automatically.
 
@@ -75,8 +78,13 @@ The interface is in Brazilian Portuguese, so this guide keeps the names shown on
 - **Title, description, and hashtags** are translated too.
 
 ### Projects
-- Every analyzed video becomes a project in `~/.semente/projects/`, with its transcript, clips, and edits. Reopen it from **Projetos recentes** (recent projects).
-- A project's video does not expire with the cache: it stays on the computer until you delete the project.
+- Every analysis starts by creating a project: a folder in `~/.semente/projects/` with the whole video, the transcript, the suggested clips, and your edits in JSON. Everything is saved automatically.
+- **Queue:** add more videos while one is being transcribed. One video is downloaded at a time, in parallel with the transcription, and you can keep editing and rendering. Finished ones join the list without interrupting you.
+- **Name:** the pencil next to a project renames it. Leaving it blank brings the video title back.
+- **Resume:** if the analysis stops halfway, **Continuar** (continue) picks up where it stopped.
+- **Export and import:** **Exportar** creates a `.semente` file with the whole project, video included. **Importar projeto** opens it on another computer. API keys are not included.
+- **Local files:** the video is **moved** into the project folder. Deleting the project returns it to its original folder.
+- Projects never expire: they stay on the computer until you delete them, and the list shows how much space each one takes.
 - Changes made in **Configurações** (settings) are stored in `~/.semente/settings.json` and take precedence over `.env`.
 
 ### Fast Rendering (FFmpeg + libass + GPU)
@@ -106,8 +114,10 @@ If YuNet cannot be loaded, the Haar classifiers (frontal and profile face) take 
 - Word-by-word `.ass` subtitles (`libass`) with **pop/scale animation**, soft drop shadow, custom fonts (bundled `Anton` by default), and optional active-word **highlight pill** with automatic contrast.
 - **Live 9:16 preview** in **Configurações**, cycling words and reflecting colors, position, size, progress bar, and image adjustments immediately.
 
-### Unified 2-Day Disk Cache
-- Downloaded videos, transcripts, and AI clip proposals are cached in `~/.cache/miscoshorts/` (override with `SEMENTE_CACHE_DIR` or `MISCOSHORTS_CACHE_DIR`). The default lifetime is **2 days** (`CACHE_TTL_DAYS`), with automatic cleanup of expired files. Videos used by saved projects are kept.
+- **In sync with the voice:** word times are adjusted to the sound, and a new block starts at every pause, every 1.5 s, or when the text does not fit on one line. The configured word count is the maximum per block.
+
+### Command-Line Cache (2 Days)
+- In the app, everything lives in the project. On the command line, downloaded videos, transcripts, and AI clip proposals are cached in `~/.cache/miscoshorts/` (override with `SEMENTE_CACHE_DIR` or `MISCOSHORTS_CACHE_DIR`). The default lifetime is **2 days** (`CACHE_TTL_DAYS`), with automatic cleanup of expired files. Videos used by saved projects are kept.
 - If a network or AI call fails, retrying reuses the cached video and transcript.
 
 ---
@@ -146,12 +156,14 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 │   │   ├── languages.py             # Translation languages
 │   │   ├── user_settings.py         # Settings changed in the app
 │   │   ├── projects.py              # Projects saved on disk
+│   │   ├── package.py               # Project export and import (.semente)
 │   │   ├── cache.py                 # Cache with expiry
 │   │   └── timeparse.py             # Time parsing and formatting
 │   ├── media/
 │   │   ├── download.py              # yt-dlp + video cache
 │   │   ├── probe.py                 # Video dimensions, fps, and duration
 │   │   ├── transcribe.py            # faster-whisper, openai-whisper, whisper-server
+│   │   ├── align.py                 # Adjusts word times to the sound
 │   │   ├── framing.py               # Automatic framing and warnings
 │   │   ├── smartcrop.py             # Detection and smoothing
 │   │   ├── waveform.py              # Waveform and silences
@@ -159,7 +171,7 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 │   │   ├── dub.py                   # Sentence audio and the dub track
 │   │   └── srt.py                   # SRT parser
 │   ├── ai/
-│   │   ├── llm.py                   # Sermon prompt, Gemini/OpenAI backends, cache
+│   │   ├── llm.py                   # Sermon prompt, Gemini/OpenAI/Anthropic backends, cache
 │   │   ├── translate.py             # Translates and shortens sentences
 │   │   ├── heuristic.py             # Clip selection without AI
 │   │   └── clips.py                 # Parsing, validation, ranking
@@ -177,6 +189,7 @@ The **edit plan** is a JSON document with everything that defines a clip: segmen
 │   │   ├── subtitles.py             # Pillow captions (MoviePy fallback)
 │   │   └── moviepy_render.py        # Legacy MoviePy fallback
 │   ├── interfaces/
+│   │   ├── analysis_queue.py        # Queue of analyses
 │   │   ├── bridge.py                # NDJSON bridge for Wails/Go
 │   │   ├── cli.py                   # Command-line interface
 │   │   └── tk_gui.py                # Legacy Tkinter GUI
@@ -217,7 +230,7 @@ The next sections are for running or changing the project from source.
 - **Python 3.10+**
 - **FFmpeg** and **ffprobe** on your `PATH` (full build with `libass` / `ass` filter recommended)
 - **[Deno](https://deno.com)** on your `PATH`, used by `yt-dlp` to download from YouTube
-- Optional: a local AI server compatible with the OpenAI API (Ollama, LM Studio, llama.cpp) or a **Google Gemini** key. With neither, use the no-AI mode.
+- Optional: a local AI server compatible with the OpenAI API (Ollama, LM Studio, llama.cpp) or a **Google Gemini**, **OpenAI** or **Anthropic** API key. With none of them, use the no-AI mode.
 
 ### Additional for Building the Desktop App (Wails + Angular)
 - **Go 1.26+**
@@ -277,7 +290,7 @@ In **Configurações → Inteligência Artificial**, pick one option:
   | LM Studio | `http://localhost:1234/v1` |
   | llama.cpp (`llama-server`) | `http://localhost:8080/v1` |
 
-- **Gemini:** enter the API key.
+- **IA externa (via API)** (external AI): pick the provider (Google Gemini, OpenAI or Anthropic) and enter its API key. Each provider keeps its own key and model. With OpenAI and Anthropic, **Testar conexão** also fills in the models of your account. The provider charges for usage.
 - **Sem IA** (no AI): nothing to configure.
 
 For the CLI, use `.env`:
@@ -288,6 +301,8 @@ OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=model-name
 ```
 
+For an external AI, set `CEREBRO_BACKEND` to `gemini`, `openai-cloud` or `anthropic`, with the matching key (see the variables below).
+
 The transcript is sent in chunks of 10,000 characters, about 5,000 tokens each, one request at a time. If your model's context is smaller than 8,000 tokens, lower `MAX_TRANSCRIPT_CHARS`. Cancelling an analysis closes the connection, so the server can stop generating.
 
 ### 5. Voice Setup (optional)
@@ -297,7 +312,7 @@ To dub, open **Configurações → Voz e tradução** (voice and translation), p
 - **Gemini:** uses the same API key as the AI. Dubbing consumes your quota.
 - **Servidor local** (local server): enter the address. The server must accept `POST /v1/audio/speech` in the OpenAI format and return WAV. If it also answers `GET /v1/voices`, the app lists the voices; otherwise type the voice name.
 
-Translating needs an AI (Gemini or local). With **Sem IA**, the app can only dub sentences that already have text.
+Translating needs an AI (local or external). With **Sem IA**, the app can only dub sentences that already have text.
 
 ---
 
@@ -338,7 +353,7 @@ Shortcuts in the **Edição** tab:
 |---|---|
 | `Space` | Play or pause |
 | `I` / `O` | Set the clip's start or end at the current position |
-| `←` / `→` | Go back or forward 1 second (with `Shift`, about 1 frame) |
+| `←` / `→` | Go back or forward 1 second (with `Shift`, about 1 frame; with `Ctrl`, 1 millisecond) |
 | `Home` | Go to the start |
 | `Delete` | Remove the segment selected on the timeline |
 | `Esc` | Clear the selection |
@@ -373,14 +388,18 @@ python scripts/gui.py
 ### AI (LLM)
 | Variable | Default | Description |
 |---|---|---|
-| `CEREBRO_BACKEND` | `gemini` | `gemini`, `openai` (Ollama, LM Studio, llama.cpp), or `none` (no AI) |
+| `CEREBRO_BACKEND` | `gemini` | `openai` (local: Ollama, LM Studio, llama.cpp), `gemini`, `openai-cloud` (OpenAI's API), `anthropic`, or `none` (no AI) |
 | `GEMINI_API_KEY` | - | Gemini API key (`GOOGLE_API_KEY` is also accepted) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model |
 | `OPENAI_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible base URL |
 | `OPENAI_MODEL` | `qwen3:30b` | Model name exposed by your server |
 | `OPENAI_API_KEY` | `none` | API key if required by the server |
+| `OPENAI_CLOUD_API_KEY` | - | OpenAI API key |
+| `OPENAI_CLOUD_MODEL` | `gpt-6.2-sol` | OpenAI model |
+| `ANTHROPIC_API_KEY` | - | Anthropic API key |
+| `ANTHROPIC_MODEL` | `claude-opus-5-6` | Anthropic model |
 | `MIN_CLIP_SCORE` | `8.5` | Minimum score for a clip to be suggested, 0 to 10 |
-| `MAX_TRANSCRIPT_CHARS` | `400000` (Gemini) / `10000` (OpenAI) | Max characters per chunk |
+| `MAX_TRANSCRIPT_CHARS` | `400000` (external) / `10000` (local) | Max characters per chunk |
 
 ### Translation and Voice (app only)
 | Variable | Default | Description |
@@ -401,7 +420,7 @@ python scripts/gui.py
 | `USE_WHISPER_API` | `false` | Use a `whisper.cpp` server |
 | `WHISPER_API_URL` | `http://localhost:9191/inference` | `whisper-server` endpoint |
 | `SEMENTE_CACHE_DIR` | `~/.cache/miscoshorts` | Cache directory (`MISCOSHORTS_CACHE_DIR` fallback) |
-| `CACHE_TTL_DAYS` | `2` | TTL in days for video, transcript, and AI caches |
+| `CACHE_TTL_DAYS` | `2` | TTL in days for the command-line cache (projects never expire) |
 | `SEMENTE_DATA_DIR` | `~/.semente` | Folder for projects and app settings |
 
 ### Rendering, Polish, and Color Grading
@@ -460,7 +479,7 @@ A rendered video is not overwritten: the next one with the same title gets a num
 - **The video does not play in the preview:** formats WebView2 cannot open are converted into a light copy of just that part. Rendering still uses the original.
 - **The transcript of an English video makes no sense:** the language was fixed to Portuguese. Choose the **Idioma do vídeo** in **Origem** and analyze again.
 - **“Não cabe: encurte” (doesn't fit: shorten) on a dubbed sentence:** shorten its text in the **Idioma** tab or extend the end of the clip.
-- **Gemini API timeout:** requests time out cleanly after 120s instead of hanging forever. Re-run **Transcrever e analisar** to reuse the 2-day video and transcript cache immediately.
+- **Gemini API timeout:** requests time out cleanly after 120s instead of hanging forever. Click **Continuar** on the project: its video and transcript are already stored there.
 - **Old Wails taskbar icon on Windows:** close any previously running `*-dev.exe` binary and launch `desktop/build/bin/semente.exe` (or restart `wails dev`).
 
 ---
